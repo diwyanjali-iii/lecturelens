@@ -1,0 +1,60 @@
+import sqlite3
+from pathlib import Path
+
+import sqlite_vec
+
+
+def get_connection(db_path: str | Path) -> sqlite3.Connection:
+    """Open a SQLite connection with foreign keys and sqlite-vec enabled."""
+    conn = sqlite3.connect(str(db_path))
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA foreign_keys = ON;")
+
+    conn.enable_load_extension(True)
+    sqlite_vec.load(conn)
+    conn.enable_load_extension(False)
+    return conn
+
+
+def init_db(conn: sqlite3.Connection) -> None:
+    """Create all relational tables and the sqlite-vec virtual table."""
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS modules (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            code TEXT NOT NULL UNIQUE,
+            name TEXT NOT NULL
+        );
+    """)
+
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS documents (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            module_id INTEGER NOT NULL,
+            filename TEXT NOT NULL,
+            file_hash TEXT NOT NULL,
+            page_count INTEGER NOT NULL,
+            uploaded_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            FOREIGN KEY (module_id) REFERENCES modules(id) ON DELETE CASCADE,
+            UNIQUE (module_id, file_hash)
+        );
+    """)
+
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS chunks (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            document_id INTEGER NOT NULL,
+            page_number INTEGER NOT NULL,
+            chunk_index INTEGER NOT NULL,
+            content TEXT NOT NULL,
+            FOREIGN KEY (document_id) REFERENCES documents(id) ON DELETE CASCADE
+        );
+    """)
+
+    conn.execute("""
+        CREATE VIRTUAL TABLE IF NOT EXISTS vec_chunks USING vec0(
+            chunk_id INTEGER PRIMARY KEY,
+            embedding float[384]
+        );
+    """)
+
+    conn.commit()
