@@ -5,3 +5,8 @@ __pycache__/
 *.db
 *.apkg
 data/uploads/
+.DS_Store
+*.accounts/
+*.db-wal
+*.db-shm
+*.db-journal
