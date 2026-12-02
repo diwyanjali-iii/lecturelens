@@ -79,9 +79,3 @@ uv run pytest -q
 - **Address already in use:** An app is using port 8765. If LectureLens is already running, open its local browser address.
 - **Search model missing:** Run step 3 while online under the same macOS account you use to start the app.
 - **SQLite extension error:** Repeat step 2 with uv's managed Python 3.12. LectureLens loads the sqlite-vec extension.
-
-## Project scope and local data
-
-The working app includes local accounts, module management, lecture imports, offline semantic search, source citations and light/dark themes. The [project proposal](LectureLens-Project-Proposal.md) and [roadmap](LectureLens-Next-Stages.md) describe the original design and future milestones, including the proposed PDF preview and optional Anki export.
-
-The web app stores account records, uploaded files and passages under `lectures.accounts/` in the directory from which you launch it. The command-line importer can use a separate SQLite file such as `lectures.db`. Keep these local when sharing the project.
