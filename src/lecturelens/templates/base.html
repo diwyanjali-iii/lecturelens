@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>{% block title %}Module library{% endblock %} · LectureLens</title>
+    <script>
+      const preferred = matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+      document.documentElement.dataset.theme = localStorage.getItem("lecturelens-theme") || preferred;
+    </script>
+    <style>{% include "theme.css" %}</style>
+  </head>
+  <body>
+    <header>
+      <a class="brand" href="/"><span class="monogram" aria-hidden="true">L</span> LectureLens</a>
+      <div class="actions">
+        <button class="secondary" type="button" id="theme"></button>
+        {% if user %}
+          <form method="post" action="/logout">
+            <input type="hidden" name="csrf" value="{{ csrf }}">
+            <button class="secondary">Sign out</button>
+          </form>
+          <span class="avatar" role="img" aria-label="Signed in as {{ user.username }}"
+                title="{{ user.username }}">{{ user.username[:1]|upper }}</span>
+        {% endif %}
+      </div>
+    </header>
+    {% block content %}{% endblock %}
+    <script>
+      const themeButton = document.getElementById("theme");
+      function labelTheme() {
+        themeButton.textContent = document.documentElement.dataset.theme === "dark" ? "Light mode" : "Dark mode";
+      }
+      labelTheme();
+      themeButton.addEventListener("click", () => {
+        const next = document.documentElement.dataset.theme === "dark" ? "light" : "dark";
+        document.documentElement.dataset.theme = next;
+        localStorage.setItem("lecturelens-theme", next);
+        labelTheme();
+      });
+
+      // Refresh saved PyCharm edits on pages opened with GET.
+      const version = {{ preview_version | tojson }};
+      async function checkTemplate() {
+        try {
+          const response = await fetch("/preview-version", {cache: "no-store"});
+          if (response.ok && await response.json() !== version) {
+            if (["/", "/search", "/login", "/signup"].includes(location.pathname)) {
+              location.replace(location.pathname + location.search);
+            } else {
+              location.replace("/");
+            }
+            return;
+          }
+        } catch { /* Retry when the local server is available. */ }
+        setTimeout(checkTemplate, 1000);
+      }
+      setTimeout(checkTemplate, 1000);
+    </script>
+  </body>
+</html>

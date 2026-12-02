@@ -57,4 +57,10 @@ def init_db(conn: sqlite3.Connection) -> None:
         );
     """)
 
+    conn.execute("""
+        CREATE TRIGGER IF NOT EXISTS remove_chunk_vector AFTER DELETE ON chunks
+        BEGIN
+            DELETE FROM vec_chunks WHERE chunk_id = OLD.id;
+        END;
+    """)
     conn.commit()

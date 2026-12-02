@@ -1,0 +1,175 @@
+"""Turn lecture materials into numbered passages, retaining source-specific locations."""
+
+import re
+import zipfile
+from functools import lru_cache
+from html.parser import HTMLParser
+from io import BytesIO
+from pathlib import Path
+
+import pymupdf
+
+from lecturelens.services.pdf_extractor import extract_pdf_pages
+
+
+class VisibleText(HTMLParser):
+    def __init__(self):
+        super().__init__()
+        self.parts = []
+        self.hidden = False
+
+    def handle_starttag(self, tag, attrs):
+        if tag in {"style", "script"}:
+            self.hidden = True
+
+    def handle_endtag(self, tag):
+        if tag in {"style", "script"}:
+            self.hidden = False
+
+    def handle_data(self, value):
+        if not self.hidden:
+            self.parts.append(value)
+
+
+@lru_cache(maxsize=1)
+def speech_model():
+    from faster_whisper import WhisperModel
+
+    return WhisperModel(
+        "base", device="cpu", compute_type="int8", local_files_only=True
+    )
+
+
+def extract_material(filename, data, ocr):
+    """Return (unit label, numbered text). Unknown binaries remain downloadable."""
+    suffix = Path(filename).suffix.lower()
+    stream = BytesIO(data)
+    if suffix == ".pdf":
+        return "Page", extract_pdf_pages(data, ocr=ocr)
+    if suffix in {".docx", ".pptx", ".xlsx", ".odt", ".odp", ".ods", ".epub"}:
+        with zipfile.ZipFile(stream) as archive:
+            if sum(f.file_size for f in archive.infolist()) > 256 * 1024**2:
+                raise ValueError("Expanded document exceeds 256 MB.")
+        stream.seek(0)
+    if suffix == ".docx":
+        from docx import Document
+        from docx.table import Table
+
+        doc = Document(stream)
+        parts = []
+        for block in doc.iter_inner_content():
+            if isinstance(block, Table):
+                parts.extend(
+                    " | ".join(cell.text for cell in row.cells) for row in block.rows
+                )
+            else:
+                parts.append(block.text)
+        return "Document", [(1, "\n".join(parts))]
+    if suffix == ".pptx":
+        from pptx import Presentation
+        from pptx.enum.shapes import MSO_SHAPE_TYPE
+
+        def shape_text(shapes):
+            for shape in shapes:
+                if shape.shape_type == MSO_SHAPE_TYPE.GROUP:
+                    yield from shape_text(shape.shapes)
+                elif shape.has_text_frame:
+                    yield shape.text
+                elif shape.has_table:
+                    for row in shape.table.rows:
+                        yield " | ".join(c.text for c in row.cells)
+
+        return "Slide", [
+            (n, "\n".join(shape_text(slide.shapes)))
+            for n, slide in enumerate(Presentation(stream).slides, 1)
+        ]
+    if suffix == ".xlsx":
+        from openpyxl import load_workbook
+
+        book = load_workbook(stream, read_only=True, data_only=True)
+        try:
+            return "Sheet", [
+                (
+                    n,
+                    sheet.title
+                    + "\n"
+                    + "\n".join(
+                        " | ".join(str(c) for c in row if c is not None)
+                        for row in sheet.values
+                    ),
+                )
+                for n, sheet in enumerate(book, 1)
+            ]
+        finally:
+            book.close()
+    if suffix in {".odt", ".odp", ".ods"}:
+        from lxml import etree
+
+        with zipfile.ZipFile(stream) as archive:
+            parser = etree.XMLParser(resolve_entities=False, no_network=True)
+            tree = etree.fromstring(archive.read("content.xml"), parser)
+        parts = [
+            "".join(node.itertext())
+            for node in tree.iter()
+            if isinstance(node.tag, str) and node.tag.endswith(("}p", "}h"))
+        ]
+        return "Document", [(1, "\n".join(parts))]
+    if suffix == ".epub":
+        with pymupdf.open(stream=data, filetype="epub") as book:
+            return "Page", [(n, page.get_text()) for n, page in enumerate(book, 1)]
+    if suffix in {".jpg", ".jpeg", ".png", ".bmp", ".tif", ".tiff", ".webp"}:
+        from PIL import Image, ImageSequence
+
+        with Image.open(stream) as image, pymupdf.open() as pdf:
+            for frame in ImageSequence.Iterator(image):
+                out = BytesIO()
+                frame.convert("RGB").save(out, format="PNG")
+                page = pdf.new_page(width=frame.width, height=frame.height)
+                page.insert_image(page.rect, stream=out.getvalue())
+            return "Image", extract_pdf_pages(pdf.tobytes(), ocr=True)
+    if suffix in {
+        ".wav",
+        ".mp3",
+        ".mp4",
+        ".m4a",
+        ".m4v",
+        ".mov",
+        ".webm",
+        ".ogg",
+        ".flac",
+        ".mkv",
+        ".aac",
+    }:
+        import av
+        import numpy as np
+
+        # Decode locally to Whisper's 16 kHz mono input format.
+        with av.open(stream) as media:
+            if not media.streams.audio:
+                return "Segment", []
+            resampler = av.AudioResampler(format="fltp", layout="mono", rate=16000)
+            samples = []
+            for frame in media.decode(audio=0):
+                samples.extend(out.to_ndarray().ravel() for out in resampler.resample(frame))
+            samples.extend(out.to_ndarray().ravel() for out in resampler.resample(None))
+        if not samples:
+            return "Segment", []
+        segments, _ = speech_model().transcribe(np.concatenate(samples), beam_size=1)
+        return "Segment", [
+            (n, f"[{int(s.start) // 60}:{int(s.start) % 60:02d}] {s.text.strip()}")
+            for n, s in enumerate(segments, 1)
+        ]
+    try:
+        encoding = (
+            "utf-16" if data.startswith((b"\xff\xfe", b"\xfe\xff")) else "utf-8-sig"
+        )
+        text = data.decode(encoding)
+    except UnicodeError:
+        return "File", []
+    if re.search(r"[\x00-\x08\x0b\x0e-\x1f]", text):
+        return "File", []
+    if suffix in {".html", ".htm"}:
+        parser = VisibleText()
+        parser.feed(text)
+        text = "\n".join(parser.parts)
+    return "Document", [(1, text)]

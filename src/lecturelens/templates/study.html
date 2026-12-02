@@ -1,0 +1,97 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="layout">
+  <!-- Navigation and independent module creation -->
+  <aside>
+    <a href="/">Module library</a>
+    <h2>My modules</h2>
+    <nav aria-label="My modules">
+      {% for item in modules %}
+        <a href="/?{{ {'module':item.code}|urlencode }}"
+           {% if active and item.id == active.id %}aria-current="page"{% endif %}>{{ item.name }}</a>
+      {% else %}
+        <p>Your modules will appear here.</p>
+      {% endfor %}
+    </nav>
+    <details {% if not modules %}open{% endif %}>
+      <summary>Add module</summary>
+      <form method="post" action="/modules">
+        <input type="hidden" name="csrf" value="{{ csrf }}">
+        <label>Module name<input name="name" placeholder="Enter a module name" required></label>
+        <label>Module code<input name="code" placeholder="Enter a module code" required></label>
+        <button>Create module</button>
+      </form>
+    </details>
+  </aside>
+
+  <main>
+    {% if message %}<p class="notice" role="alert">{{ message }}</p>{% endif %}
+    {% if not active %}
+      <h1>Module library</h1>
+      <p>{{ 'Choose a module to view its lectures or ask a question.' if modules else 'Add your first module, then give each lecture a name and attach its file.' }}</p>
+    {% else %}
+      <p class="meta">{{ active.code }}</p>
+      <h1>{{ active.name }}</h1>
+      <p>{{ docs|length }} lecture{{ '' if docs|length == 1 else 's' }} · {{ docs|sum(attribute='passages') }} searchable passages</p>
+
+      <!-- All questions are scoped to the selected module. -->
+      <form action="/search" class="panel">
+        <input type="hidden" name="module" value="{{ active.code }}">
+        <label for="question">Search this module</label>
+        <div class="row">
+          <input type="search" id="question" name="question" value="{{ question }}" placeholder="Ask a question about these lectures" required>
+          <button>Search</button>
+        </div>
+      </form>
+
+      {% if results is not none %}
+        <h2>Matching passages</h2>
+        {% for hit in results %}
+          {% set source = by_id[hit.document_id] %}
+          <article>
+            <h3>{{ source.title }}</h3>
+            <a href="/files/{{ source.id }}">{{ source.filename }}</a> · {{ source.unit }} {{ hit.page_number }}
+            <p>{{ hit.content }}</p>
+          </article>
+        {% else %}
+          <p>This module has no searchable passages yet.</p>
+        {% endfor %}
+      {% endif %}
+
+      <h2>Lectures</h2>
+      {% for doc in docs %}
+        <article>
+          <h3>{{ doc.title }}</h3>
+          <a href="/files/{{ doc.id }}">{{ doc.filename }}</a> ·
+          {% if doc.passages %}{{ doc.passages }} searchable passages
+          {% else %}Attachment only · No text extracted{% endif %}
+        </article>
+      {% endfor %}
+
+      <!-- Any file can be attached. Extraction depends on the format. -->
+      <details class="panel" {% if not docs %}open{% endif %}>
+        <summary>Add lecture</summary>
+        <form action="/import" method="post" enctype="multipart/form-data">
+          <input type="hidden" name="csrf" value="{{ csrf }}">
+          <input type="hidden" name="module" value="{{ active.code }}">
+          <label>Lecture name<input name="title" placeholder="Enter the lecture title" required></label>
+          <label>Lecture file<input type="file" name="material" required></label>
+          <p class="meta">Up to 128 MB. Documents, slides, spreadsheets, text, images and recordings can be searched when text or speech is available. Other files are saved as attachments.</p>
+          <label class="check"><input type="checkbox" name="ocr" value="true"> Read image-only PDF pages</label>
+          <button>Import lecture</button>
+        </form>
+      </details>
+
+      <details class="panel">
+        <summary>Remove module</summary>
+        <p>Permanently remove <strong>{{ active.name }}</strong> ({{ active.code }}) and its
+          lectures, uploaded files, and searchable passages from your library?</p>
+        <form method="post" action="/modules/{{ active.id }}/remove">
+          <input type="hidden" name="csrf" value="{{ csrf }}">
+          <button>Permanently remove module</button>
+        </form>
+      </details>
+    {% endif %}
+  </main>
+</div>
+{% endblock %}
