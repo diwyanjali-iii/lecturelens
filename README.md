@@ -68,7 +68,13 @@ PDF imports support up to 100 pages per file. LectureLens also extracts text fro
 
 ## Working in PyCharm
 
-Open the cloned project folder. In PyCharm's Python interpreter settings, select the existing interpreter at `.venv/bin/python`. Use the launch command above in PyCharm's Terminal. With the app running, save edits to `src/lecturelens/templates/study.html` or `theme.css` to refresh the browser preview. Restart the server after editing Python code.
+Open the cloned project folder. In PyCharm's Python interpreter settings, select the existing interpreter at `.venv/bin/python`. Run this from the project root in PyCharm’s Terminal to restart the server automatically when Python files change.
+
+```bash
+uv run python -m uvicorn lecturelens.web:create_app --factory --app-dir src --reload --reload-dir src --port 8765
+```
+
+Open [LectureLens](http://127.0.0.1:8765/) in your browser. Saving edits to `src/lecturelens/templates/study.html` or `theme.css` refreshes the browser preview automatically. After saving Python changes, refresh the browser to see the restarted app.
 
 ## Tests and troubleshooting
 

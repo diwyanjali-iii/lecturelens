@@ -23,7 +23,7 @@ from lecturelens.services.pdf_extractor import PDF_PAGE_LIMIT, PDFPageLimitError
 from lecturelens.services.search import search_passages
 
 
-def create_app(database: Path):
+def create_app(database: Path = Path("lectures.db")):
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
     app.add_middleware(
         TrustedHostMiddleware, allowed_hosts=["localhost", "127.0.0.1", "testserver"]
@@ -393,4 +393,4 @@ def create_app(database: Path):
 
 
 if __name__ == "__main__":
-    uvicorn.run(create_app(Path("lectures.db")), host="127.0.0.1", port=8765)
+    uvicorn.run(create_app(), host="127.0.0.1", port=8765)
