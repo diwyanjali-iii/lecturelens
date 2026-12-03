@@ -1,5 +1,6 @@
 from io import BytesIO
 
+import pymupdf
 from docx import Document
 from fastapi.testclient import TestClient
 from openpyxl import Workbook
@@ -64,11 +65,13 @@ def test_accounts_modules_and_files_are_isolated(tmp_path, monkeypatch):
         )
         assert "ALGO lecture" in client.get("/", params={"module": "ALGO"}).text
 
-
         # Removing an indexed module should clear its files and preserve the other module.
         selected = client.get("/", params={"module": "ALGO"})
         assert 'action="/modules/1/remove"' in selected.text
-        assert client.post("/modules/1/remove", data={"csrf": "invalid"}).status_code == 403
+        assert (
+            client.post("/modules/1/remove", data={"csrf": "invalid"}).status_code
+            == 403
+        )
         removed = post(client, "/modules/1/remove")
         assert removed.url.path == "/" and "ALGO" not in removed.text
         assert client.get("/files/1").status_code == 404
@@ -97,3 +100,102 @@ def test_office_and_html_extraction():
         "notes.html", b"<script>ignore()</script><p>Queues</p>", False
     )
     assert pages == [(1, "Queues")]
+
+
+def test_pdf_import_keeps_page_100_and_rejects_longer_pdfs(tmp_path, monkeypatch):
+    monkeypatch.setattr(
+        search, "_encode", lambda texts: [[1.0] + [0.0] * 383 for _ in texts]
+    )
+    with (
+        TestClient(create_app(tmp_path / "library.db")) as client,
+        pymupdf.open() as document,
+    ):
+        client.get("/signup")
+        post(client, "/signup", username="student", password="sample passphrase")
+        post(client, "/modules", code="CS", name="Computing")
+        for _ in range(99):
+            document.new_page()
+        document.new_page().insert_text((72, 72), "End of the lecture.")
+        fields = {
+            "module": "CS",
+            "title": "Long lecture",
+            "csrf": client.cookies["ll_csrf"],
+        }
+        response = client.post(
+            "/import", data=fields, files={"material": ("full.pdf", document.tobytes())}
+        )
+        assert response.status_code == 200
+        result = client.get(
+            "/search", params={"module": "CS", "question": "End of the lecture"}
+        )
+        assert "Page 100" in result.text and "End of the lecture." in result.text
+
+        document.new_page()
+        response = client.post(
+            "/import",
+            data=fields,
+            files={"material": ("too-long.pdf", document.tobytes())},
+        )
+        assert response.status_code == 413
+        assert (
+            "This PDF has 101 pages. The limit is 100 pages per PDF." in response.text
+        )
+        assert client.get("/files/2").status_code == 404
+
+
+def test_library_search_previews_the_cited_pdf_page(tmp_path, monkeypatch):
+    monkeypatch.setattr(
+        search, "_encode", lambda texts: [[1.0] + [0.0] * 383 for _ in texts]
+    )
+    with TestClient(create_app(tmp_path / "library.db")) as client:
+        client.get("/signup")
+        post(client, "/signup", username="student", password="sample passphrase")
+        for code, name in [("A", "Algorithms"), ("S", "Systems")]:
+            post(client, "/modules", code=code, name=name)
+            with pymupdf.open() as pdf:
+                pdf.new_page(width=400, height=200)
+                pdf.new_page(width=200, height=400).insert_text(
+                    (25, 50), name + " citation"
+                )
+                upload = client.post(
+                    "/import",
+                    data={
+                        "module": code,
+                        "title": code + " lecture",
+                        "csrf": client.cookies["ll_csrf"],
+                    },
+                    files={"material": (code + ".pdf", pdf.tobytes())},
+                )
+                assert upload.status_code == 200
+
+        results = client.get("/search", params={"question": "citation"})
+        assert (
+            "Algorithms citation" in results.text and "Systems citation" in results.text
+        )
+        assert "/files/1/pages/2" in results.text
+        assert "/files/2/pages/2" in results.text
+
+        scoped = client.get("/search", params={"question": "citation", "module": "A"})
+        assert (
+            "Algorithms citation" in scoped.text
+            and "Systems citation" not in scoped.text
+        )
+
+        preview = client.get("/files/1/pages/2")
+        assert preview.headers["content-type"] == "image/png"
+        pixmap = pymupdf.Pixmap(preview.content)
+        assert (pixmap.width, pixmap.height) == (400, 800)
+        assert client.get("/files/1/pages/3").status_code == 404
+
+        post(client, "/logout")
+        assert (
+            client.get("/files/1/pages/2", follow_redirects=False).headers["location"]
+            == "/login"
+        )
+        client.get("/signup")
+        post(client, "/signup", username="other", password="different passphrase")
+        assert client.get("/files/1/pages/2").status_code == 404
+        assert (
+            "Algorithms citation"
+            not in client.get("/search", params={"question": "citation"}).text
+        )

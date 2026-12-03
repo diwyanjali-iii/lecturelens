@@ -126,7 +126,7 @@ def extract_material(filename, data, ocr):
                 frame.convert("RGB").save(out, format="PNG")
                 page = pdf.new_page(width=frame.width, height=frame.height)
                 page.insert_image(page.rect, stream=out.getvalue())
-            return "Image", extract_pdf_pages(pdf.tobytes(), ocr=True)
+            return "Image", extract_pdf_pages(pdf.tobytes(), ocr=True, max_pages=None)
     if suffix in {
         ".wav",
         ".mp3",

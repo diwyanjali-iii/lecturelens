@@ -1,27 +1,52 @@
+{% from "ui.html" import icon %}
 <!doctype html>
 <html lang="en">
   <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="referrer" content="no-referrer">
     <title>{% block title %}Module library{% endblock %} · LectureLens</title>
     <script>
+      const themeKey = "lecturelens-theme";
+      const root = document.documentElement;
       const preferred = matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
-      document.documentElement.dataset.theme = localStorage.getItem("lecturelens-theme") || preferred;
+      root.classList.toggle("dark", (localStorage.getItem(themeKey) || preferred) === "dark");
+    </script>
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Newsreader:opsz,wght@6..72,400;6..72,500&display=swap" rel="stylesheet">
+    <style id="tailwind-fallback">{% include "tailwind-offline.css" %}</style>
+    <script id="tailwind-cdn" defer src="https://cdn.tailwindcss.com"></script>
+    <script>
+      document.getElementById("tailwind-cdn").addEventListener("load", () => {
+        tailwind.config = { darkMode: 'class' };
+        window.addEventListener("load", () => {
+          document.getElementById("tailwind-fallback").media = "not all";
+        }, {once: true});
+      }, {once: true});
     </script>
     <style>{% include "theme.css" %}</style>
   </head>
-  <body>
-    <header>
-      <a class="brand" href="/"><span class="monogram" aria-hidden="true">L</span> LectureLens</a>
-      <div class="actions">
-        <button class="secondary" type="button" id="theme"></button>
+  <body class="min-h-screen bg-slate-50 text-slate-900 antialiased dark:bg-zinc-950 dark:text-zinc-100">
+    <header class="sticky top-0 z-30 flex h-16 items-center justify-between gap-4 border-b border-slate-200 bg-white px-4 sm:px-6 dark:border-zinc-800 dark:bg-zinc-900">
+      <a class="flex min-w-0 items-center gap-2.5 rounded-lg text-slate-900 hover:text-indigo-600 dark:text-zinc-100 dark:hover:text-indigo-400" href="/">
+        <span class="grid size-8 shrink-0 place-items-center rounded-xl bg-indigo-600 text-white">{{ icon('logo', 'size-5') }}</span>
+        <span class="font-editorial pt-1 text-[1.7rem] leading-none tracking-tight">LectureLens</span>
+      </a>
+      <div class="flex shrink-0 items-center gap-2 sm:gap-3">
+        <button type="button" id="theme" class="grid size-9 place-items-center rounded-lg text-slate-500 hover:bg-slate-100 hover:text-indigo-600 dark:text-zinc-400 dark:hover:bg-zinc-800 dark:hover:text-indigo-300" aria-label="Dark mode" title="Dark mode">
+          <span class="dark:hidden">{{ icon('moon') }}</span>
+          <span class="hidden dark:block">{{ icon('sun') }}</span>
+        </button>
         {% if user %}
           <form method="post" action="/logout">
             <input type="hidden" name="csrf" value="{{ csrf }}">
-            <button class="secondary">Sign out</button>
+            <button aria-label="Sign out" title="Sign out" class="flex h-9 items-center gap-2 rounded-lg px-2 text-sm text-slate-600 hover:bg-slate-100 dark:text-zinc-300 dark:hover:bg-zinc-800">
+              {{ icon('logout') }} <span class="hidden sm:inline">Sign out</span>
+            </button>
           </form>
-          <span class="avatar" role="img" aria-label="Signed in as {{ user.username }}"
-                title="{{ user.username }}">{{ user.username[:1]|upper }}</span>
+          <span class="grid size-8 place-items-center rounded-full bg-indigo-100 text-sm font-semibold text-indigo-700 dark:bg-indigo-500/20 dark:text-indigo-200"
+                role="img" aria-label="Signed in as {{ user.username }}" title="{{ user.username }}">{{ user.username[:1]|upper }}</span>
         {% endif %}
       </div>
     </header>
@@ -29,13 +54,14 @@
     <script>
       const themeButton = document.getElementById("theme");
       function labelTheme() {
-        themeButton.textContent = document.documentElement.dataset.theme === "dark" ? "Light mode" : "Dark mode";
+        const label = root.classList.contains("dark") ? "Light mode" : "Dark mode";
+        themeButton.setAttribute("aria-label", label);
+        themeButton.title = label;
       }
       labelTheme();
       themeButton.addEventListener("click", () => {
-        const next = document.documentElement.dataset.theme === "dark" ? "light" : "dark";
-        document.documentElement.dataset.theme = next;
-        localStorage.setItem("lecturelens-theme", next);
+        const isDark = root.classList.toggle("dark");
+        localStorage.setItem(themeKey, isDark ? "dark" : "light");
         labelTheme();
       });
 
@@ -57,5 +83,6 @@
       }
       setTimeout(checkTemplate, 1000);
     </script>
+    {% block scripts %}{% endblock %}
   </body>
 </html>

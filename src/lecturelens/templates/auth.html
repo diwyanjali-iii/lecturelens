@@ -1,25 +1,36 @@
 {% extends "base.html" %}
+{% from "ui.html" import field, label, primary, icon %}
 {% block title %}{{ 'Create account' if signup else 'Sign in' }}{% endblock %}
 {% block content %}
-<div class="auth-wrap">
-  <main class="auth">
-    <h1>{{ 'Create account' if signup else 'Sign in' }}</h1>
-    <p>{{ 'Create a local library for your modules and lectures.' if signup else 'Open your local lecture library.' }}</p>
-    {% if message %}<p class="notice" role="alert">{{ message }}</p>{% endif %}
-    <form method="post" action="{{ '/signup' if signup else '/login' }}">
+<main class="flex min-h-[calc(100dvh-4rem)] items-start justify-center bg-[radial-gradient(ellipse_at_top,_var(--tw-gradient-stops))] from-indigo-100/70 to-transparent px-4 py-12 sm:py-24 dark:from-indigo-950/50">
+  <section class="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-6 shadow-sm sm:p-9 dark:border-zinc-800 dark:bg-zinc-900">
+    <div class="mb-6 grid size-11 place-items-center rounded-2xl bg-indigo-50 text-indigo-700 dark:bg-indigo-500/15 dark:text-indigo-300">{{ icon('lock', 'size-5') }}</div>
+    <h1 class="font-editorial text-4xl tracking-tight">{{ 'Create account' if signup else 'Sign in' }}</h1>
+    <p class="mt-2 text-sm leading-6 text-slate-600 dark:text-zinc-400">
+      {{ 'Create a local library for your modules and lectures.' if signup else 'Open your local lecture library.' }}
+    </p>
+    {% if message %}
+      <p class="mt-4 rounded-xl border border-rose-200 bg-rose-50 p-3 text-sm text-rose-800 dark:border-rose-900 dark:bg-rose-950 dark:text-rose-200" role="alert">{{ message }}</p>
+    {% endif %}
+    <form method="post" action="{{ '/signup' if signup else '/login' }}" class="mt-6 space-y-4">
       <input type="hidden" name="csrf" value="{{ csrf }}">
-      <label>Username
-        <input name="username" value="{{ username }}" maxlength="80" autocomplete="username" required>
-      </label>
-      <label>Password
-        <input type="password" name="password" maxlength="512"
+      <div>
+        <label class="{{ label }}" for="username">Username</label>
+        <input class="{{ field }}" id="username" name="username" value="{{ username }}" maxlength="80" autocomplete="username" required>
+      </div>
+      <div>
+        <label class="{{ label }}" for="password">Password</label>
+        <input class="{{ field }}" id="password" type="password" name="password" maxlength="512"
                autocomplete="{{ 'new-password' if signup else 'current-password' }}"
                {% if signup %}minlength="8" placeholder="At least 8 characters"{% endif %} required>
-      </label>
-      <button>{{ 'Create account' if signup else 'Sign in' }}</button>
+      </div>
+      <button class="{{ primary }} w-full">{{ 'Create account' if signup else 'Sign in' }}</button>
     </form>
-    {% if signup %}<a href="/login">Sign in to an existing account</a>
-    {% else %}<a href="/signup">Create an account</a>{% endif %}
-  </main>
-</div>
+    <p class="mt-5 text-sm">
+      <a class="rounded text-indigo-700 hover:text-indigo-500 dark:text-indigo-300 dark:hover:text-indigo-200" href="{{ '/login' if signup else '/signup' }}">
+        {{ 'Sign in to an existing account' if signup else 'Create an account' }}
+      </a>
+    </p>
+  </section>
+</main>
 {% endblock %}

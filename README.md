@@ -1,6 +1,6 @@
 # LectureLens
 
-LectureLens is a local study app for searching lecture materials by meaning. Create an account on your computer, organize lectures into modules, then ask a question to retrieve passages with their source filenames and locations. Search currently runs within the selected module.
+LectureLens is a local study app for searching lecture materials by meaning. Create an account on your computer, organize lectures into modules, then ask a question to retrieve passages with their source filenames and locations. Search within one module or across your entire library. Open the cited page beside any PDF result.
 
 ## Quick start on macOS
 
@@ -44,7 +44,7 @@ Keep Terminal open and visit [the local LectureLens app](http://127.0.0.1:8765/)
 1. Create a plain-text file named `queues.txt` containing the sentence “A queue removes items in the order they arrived.”
 2. In LectureLens, add a module named **Algorithms** with the code **CS101**.
 3. Select the module, open **Add lecture**, enter **Queues** as the lecture title, attach the file, and choose **Import lecture**.
-4. Ask **Which data structure is first in, first out?** Look for the saved sentence and its source file in the result.
+4. Ask **Which data structure is first in, first out?** Look for the saved sentence and its source file in the result. To search more than one module, select **All modules**. When a result comes from a PDF, choose **View source** to see the cited page.
 
 ## Optional setup for images and recordings
 
@@ -64,7 +64,7 @@ Select **Read image-only PDF pages** when importing a scanned PDF. If you alread
 uv run python -c 'from faster_whisper import WhisperModel; WhisperModel("base", device="cpu", compute_type="int8")'
 ```
 
-LectureLens also extracts text from common documents, slide decks and spreadsheets. Files without extractable content are kept as downloadable attachments.
+PDF imports support up to 100 pages per file. LectureLens also extracts text from common documents, slide decks and spreadsheets. Files without extractable content are kept as downloadable attachments.
 
 ## Working in PyCharm
 

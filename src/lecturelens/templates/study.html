@@ -1,97 +1,286 @@
 {% extends "base.html" %}
+{% from "ui.html" import icon, field, label, primary, secondary, dialog_header %}
 {% block content %}
-<div class="layout">
-  <!-- Navigation and independent module creation -->
-  <aside>
-    <a href="/">Module library</a>
-    <h2>My modules</h2>
-    <nav aria-label="My modules">
+<div class="grid min-h-[calc(100dvh-4rem)] grid-cols-1 md:grid-cols-[13.5rem_minmax(0,1fr)] xl:grid-cols-[14.5rem_minmax(0,1fr)_19rem] 2xl:grid-cols-[16rem_minmax(0,1fr)_22rem]">
+  <aside aria-label="Module navigation" class="border-b border-slate-200 bg-white p-3 sm:p-4 md:sticky md:top-16 md:h-[calc(100dvh-4rem)] md:overflow-y-auto md:border-b-0 md:border-r dark:border-zinc-800 dark:bg-zinc-900">
+    <a href="/" {% if not active %}aria-current="page"{% endif %}
+       class="flex items-center gap-2.5 rounded-xl px-3 py-2.5 text-sm font-semibold {% if not active %}bg-indigo-50 text-indigo-700 dark:bg-indigo-500/15 dark:text-indigo-200{% else %}text-slate-700 hover:bg-slate-100 dark:text-zinc-300 dark:hover:bg-zinc-800{% endif %}">
+      {{ icon('library') }} Module library
+    </a>
+
+    <div class="mb-2 mt-5 flex items-center justify-between px-1">
+      <h2 class="text-sm font-semibold tracking-tight text-slate-800 dark:text-zinc-200">My Modules</h2>
+      {% if modules %}<span class="text-xs text-slate-500 dark:text-zinc-400">{{ modules|length }}</span>{% endif %}
+    </div>
+    <nav aria-label="My modules" class="flex gap-1.5 overflow-x-auto px-1 pb-1 md:flex-col md:overflow-visible">
       {% for item in modules %}
         <a href="/?{{ {'module':item.code}|urlencode }}"
-           {% if active and item.id == active.id %}aria-current="page"{% endif %}>{{ item.name }}</a>
-      {% else %}
-        <p>Your modules will appear here.</p>
+           {% if active and item.id == active.id %}aria-current="page"{% endif %}
+           class="flex min-w-0 max-w-48 shrink-0 items-center gap-2.5 rounded-xl px-3 py-2.5 text-sm md:max-w-none {% if active and item.id == active.id %}bg-indigo-50 font-semibold text-indigo-700 dark:bg-indigo-500/15 dark:text-indigo-200{% else %}text-slate-700 hover:bg-slate-100 dark:text-zinc-300 dark:hover:bg-zinc-800{% endif %}">
+          {{ icon('folder') }}
+          <span class="min-w-0">
+            <span class="block break-words">{{ item.name }}</span>
+            <span class="mt-0.5 block break-words text-xs text-slate-500 dark:text-zinc-400">{{ item.code }}</span>
+          </span>
+        </a>
       {% endfor %}
     </nav>
-    <details {% if not modules %}open{% endif %}>
-      <summary>Add module</summary>
-      <form method="post" action="/modules">
-        <input type="hidden" name="csrf" value="{{ csrf }}">
-        <label>Module name<input name="name" placeholder="Enter a module name" required></label>
-        <label>Module code<input name="code" placeholder="Enter a module code" required></label>
-        <button>Create module</button>
-      </form>
-    </details>
+    <button type="button" data-open-dialog="new-module" class="{{ secondary }} mt-3 w-full justify-start">
+      {{ icon('plus') }} New Module
+    </button>
   </aside>
 
-  <main>
-    {% if message %}<p class="notice" role="alert">{{ message }}</p>{% endif %}
-    {% if not active %}
-      <h1>Module library</h1>
-      <p>{{ 'Choose a module to view its lectures or ask a question.' if modules else 'Add your first module, then give each lecture a name and attach its file.' }}</p>
-    {% else %}
-      <p class="meta">{{ active.code }}</p>
-      <h1>{{ active.name }}</h1>
-      <p>{{ docs|length }} lecture{{ '' if docs|length == 1 else 's' }} · {{ docs|sum(attribute='passages') }} searchable passages</p>
-
-      <!-- All questions are scoped to the selected module. -->
-      <form action="/search" class="panel">
-        <input type="hidden" name="module" value="{{ active.code }}">
-        <label for="question">Search this module</label>
-        <div class="row">
-          <input type="search" id="question" name="question" value="{{ question }}" placeholder="Ask a question about these lectures" required>
-          <button>Search</button>
+  <main class="min-w-0 px-4 pb-6 pt-7 sm:px-8 lg:px-10">
+    <div class="mx-auto flex min-h-full max-w-5xl flex-col">
+      <div class="flex items-start justify-between gap-4 border-b border-slate-200 pb-5 dark:border-zinc-800">
+        <div class="min-w-0">
+          <h1 class="font-editorial break-words text-[2.35rem] leading-[1.1] tracking-tight sm:text-5xl">
+            {{ active.name if active else 'Module library' }}
+          </h1>
+          {% if active %}
+            <div class="mt-3 flex flex-wrap items-center gap-2 text-xs font-semibold">
+              <span class="rounded-full bg-indigo-50 px-2.5 py-1 text-indigo-700 dark:bg-indigo-500/15 dark:text-indigo-200">{{ active.code }}</span>
+              <span class="rounded-full border border-slate-200 bg-white px-2.5 py-1 text-slate-600 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-300">{{ docs|sum(attribute='passages') }} searchable passages</span>
+            </div>
+          {% endif %}
         </div>
-      </form>
+        {% if active %}
+          <details id="module-options" class="relative shrink-0">
+            <summary aria-label="Module options" class="grid size-9 cursor-pointer place-items-center rounded-xl border border-slate-200 bg-white text-slate-500 hover:bg-slate-100 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-400 dark:hover:bg-zinc-800">
+              {{ icon('more', 'size-5') }}
+            </summary>
+            <div class="absolute right-0 z-20 mt-2 w-48 rounded-xl border border-slate-200 bg-white p-1.5 shadow-lg dark:border-zinc-800 dark:bg-zinc-900">
+              <button type="button" data-open-dialog="remove-module" class="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-sm text-slate-700 hover:bg-rose-50 hover:text-rose-700 dark:text-zinc-300 dark:hover:bg-rose-950 dark:hover:text-rose-300">
+                {{ icon('trash') }} Remove module
+              </button>
+            </div>
+          </details>
+        {% endif %}
+      </div>
 
-      {% if results is not none %}
-        <h2>Matching passages</h2>
-        {% for hit in results %}
-          {% set source = by_id[hit.document_id] %}
-          <article>
-            <h3>{{ source.title }}</h3>
-            <a href="/files/{{ source.id }}">{{ source.filename }}</a> · {{ source.unit }} {{ hit.page_number }}
-            <p>{{ hit.content }}</p>
-          </article>
-        {% else %}
-          <p>This module has no searchable passages yet.</p>
-        {% endfor %}
+      {% if message %}
+        <p class="mt-5 rounded-xl border border-rose-200 bg-rose-50 p-3.5 text-sm text-rose-800 dark:border-rose-900 dark:bg-rose-950 dark:text-rose-200" role="alert">{{ message }}</p>
       {% endif %}
 
-      <h2>Lectures</h2>
-      {% for doc in docs %}
-        <article>
-          <h3>{{ doc.title }}</h3>
-          <a href="/files/{{ doc.id }}">{{ doc.filename }}</a> ·
-          {% if doc.passages %}{{ doc.passages }} searchable passages
-          {% else %}Attachment only · No text extracted{% endif %}
-        </article>
-      {% endfor %}
+      {% if results is none %}
+        <section class="relative grid flex-1 place-items-center overflow-hidden py-14 text-center sm:py-20" aria-labelledby="workspace-heading">
+          <div aria-hidden="true" class="pointer-events-none absolute inset-x-0 top-0 h-80 bg-[radial-gradient(ellipse_at_top,_var(--tw-gradient-stops))] from-indigo-100/65 to-transparent dark:from-indigo-950/45"></div>
+          <div class="relative w-full max-w-2xl px-2">
+            <div class="mx-auto mb-5 grid size-14 place-items-center rounded-2xl border border-indigo-100 bg-white text-indigo-600 shadow-sm dark:border-indigo-900 dark:bg-zinc-900 dark:text-indigo-300">{{ icon('sparkles', 'size-7') }}</div>
+            <h2 id="workspace-heading" class="text-2xl font-semibold tracking-tight sm:text-3xl">{{ 'Ask your lectures' if modules else 'Add your first module' }}</h2>
+            <p class="mx-auto mt-3 max-w-md text-sm leading-6 text-slate-600 sm:text-base dark:text-zinc-400">
+              {% if not modules %}Create a module, then give each lecture a name and attach its file.
+              {% elif active and not docs %}Upload a lecture to search its notes and check the original sources.
+              {% else %}Ask a question to find relevant passages and open the pages they came from.{% endif %}
+            </p>
+            {% if not modules %}
+              <button type="button" data-open-dialog="new-module" class="{{ primary }} mt-6">{{ icon('plus') }} New Module</button>
+            {% elif active and not docs %}
+              <button type="button" data-open-dialog="upload-lecture" class="{{ primary }} mt-6">{{ icon('upload') }} Upload lecture</button>
+            {% else %}
+              <div class="mt-6 flex flex-wrap justify-center gap-2" aria-label="Starter questions">
+                {% for prompt in ['What are the main concepts?', 'Where are the key terms defined?', 'Which examples illustrate these ideas?'] %}
+                  <button type="button" data-question="{{ prompt }}" class="rounded-full border border-slate-200 bg-white px-3.5 py-2 text-sm text-slate-700 shadow-sm hover:border-indigo-300 hover:bg-indigo-50 hover:text-indigo-800 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-300 dark:hover:border-indigo-700 dark:hover:bg-indigo-950 dark:hover:text-indigo-200">{{ prompt }}</button>
+                {% endfor %}
+              </div>
+            {% endif %}
+          </div>
+        </section>
+      {% else %}
+        <section class="flex-1 space-y-3 py-6" aria-labelledby="matches-heading">
+          <h2 id="matches-heading" class="text-lg font-semibold tracking-tight">Matching passages</h2>
+          {% for hit in results %}
+            {% set source = by_id.get(hit.document_id) %}
+            {% if source %}
+              <article class="search-hit rounded-2xl border border-slate-200 bg-white p-4 shadow-sm sm:p-5 dark:border-zinc-800 dark:bg-zinc-900">
+                <div class="min-w-0">
+                  <h3 class="break-words text-base font-semibold tracking-tight">{{ source.title }}</h3>
+                  <p class="mt-1 break-words text-xs leading-5 text-slate-500 dark:text-zinc-400">{{ source.module_name }} ·
+                    <a class="rounded text-indigo-700 hover:underline dark:text-indigo-300" href="/files/{{ source.id }}">{{ source.filename }}</a> · {{ source.unit }} {{ hit.page_number }}
+                  </p>
+                  <p class="mt-3 break-words text-sm leading-7 text-slate-700 dark:text-zinc-300">{{ hit.content }}</p>
+                </div>
+                {% if source.unit == 'Page' and source.filename.lower().endswith('.pdf') %}
+                  <details class="source-preview group mt-3 min-w-0" name="search-source">
+                    <summary class="inline-flex cursor-pointer items-center gap-2 rounded-lg bg-slate-100 px-3 py-2 text-sm font-medium text-indigo-700 hover:bg-indigo-50 dark:bg-zinc-800 dark:text-indigo-300 dark:hover:bg-indigo-950">
+                      {{ icon('eye') }} View source · Page {{ hit.page_number }}
+                      {{ icon('chevron', 'size-3.5 group-open:rotate-180') }}
+                    </summary>
+                    <img src="/files/{{ source.id }}/pages/{{ hit.page_number }}" loading="lazy"
+                         class="mt-3 h-auto w-full rounded-lg border border-slate-200 bg-white dark:border-zinc-800"
+                         alt="Page {{ hit.page_number }} of {{ source.title }}">
+                  </details>
+                {% endif %}
+              </article>
+            {% endif %}
+          {% else %}
+            <p class="rounded-2xl border border-dashed border-slate-200 p-6 text-sm text-slate-600 dark:border-zinc-800 dark:text-zinc-400">There are no searchable passages in this selection yet.</p>
+          {% endfor %}
+        </section>
+      {% endif %}
 
-      <!-- Any file can be attached. Extraction depends on the format. -->
-      <details class="panel" {% if not docs %}open{% endif %}>
-        <summary>Add lecture</summary>
-        <form action="/import" method="post" enctype="multipart/form-data">
-          <input type="hidden" name="csrf" value="{{ csrf }}">
-          <input type="hidden" name="module" value="{{ active.code }}">
-          <label>Lecture name<input name="title" placeholder="Enter the lecture title" required></label>
-          <label>Lecture file<input type="file" name="material" required></label>
-          <p class="meta">Up to 128 MB. Documents, slides, spreadsheets, text, images and recordings can be searched when text or speech is available. Other files are saved as attachments.</p>
-          <label class="check"><input type="checkbox" name="ocr" value="true"> Read image-only PDF pages</label>
-          <button>Import lecture</button>
+      {% if modules %}
+        <form action="/search" class="mt-2 pb-2 md:sticky md:bottom-0 md:z-10">
+          <div class="rounded-2xl border border-slate-200 bg-white p-2.5 shadow-lg shadow-slate-900/5 focus-within:border-indigo-400 focus-within:ring-2 focus-within:ring-indigo-500/15 dark:border-zinc-800 dark:bg-zinc-900 dark:shadow-black/25">
+            <label class="sr-only" for="question">Your question</label>
+            <input type="search" id="question" name="question" value="{{ question }}" placeholder="Ask a question about your lectures…" required
+                   class="w-full rounded-lg border-0 bg-transparent px-3 py-2.5 text-base text-slate-900 outline-none placeholder:text-slate-500 dark:text-zinc-100 dark:placeholder:text-zinc-400">
+            <div class="mt-1 flex items-center justify-between gap-2 px-1 pb-1">
+              <div class="relative min-w-0">
+                <label class="sr-only" for="search-scope">Search in</label>
+                <select id="search-scope" name="module" class="max-w-full appearance-none truncate rounded-lg border border-slate-200 bg-slate-50 py-2 pl-3 pr-8 text-sm text-slate-700 focus-visible:border-indigo-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500/25 dark:border-zinc-800 dark:bg-zinc-950 dark:text-zinc-300">
+                  <option value="">All modules</option>
+                  {% for item in modules %}
+                    <option value="{{ item.code }}" {% if active and item.id == active.id %}selected{% endif %}>{{ item.name }}</option>
+                  {% endfor %}
+                </select>
+                <span class="pointer-events-none absolute inset-y-0 right-2 flex items-center text-slate-500 dark:text-zinc-400">{{ icon('chevron', 'size-3.5') }}</span>
+              </div>
+              <button class="{{ primary }} shrink-0">{{ icon('search') }} Search</button>
+            </div>
+          </div>
         </form>
-      </details>
-
-      <details class="panel">
-        <summary>Remove module</summary>
-        <p>Permanently remove <strong>{{ active.name }}</strong> ({{ active.code }}) and its
-          lectures, uploaded files, and searchable passages from your library?</p>
-        <form method="post" action="/modules/{{ active.id }}/remove">
-          <input type="hidden" name="csrf" value="{{ csrf }}">
-          <button>Permanently remove module</button>
-        </form>
-      </details>
-    {% endif %}
+      {% endif %}
+    </div>
   </main>
+
+  <aside aria-labelledby="lectures-heading" class="border-t border-slate-200 bg-white p-4 md:col-start-2 xl:sticky xl:top-16 xl:col-start-auto xl:h-[calc(100dvh-4rem)] xl:overflow-y-auto xl:border-l xl:border-t-0 xl:p-5 dark:border-zinc-800 dark:bg-zinc-900">
+    <div class="mb-4 flex items-center justify-between gap-3">
+      <h2 id="lectures-heading" class="flex items-center gap-2 text-sm font-semibold tracking-tight">{{ icon('file') }} Lectures</h2>
+      {% if active %}<span class="rounded-full bg-slate-100 px-2 py-0.5 text-xs font-medium text-slate-600 dark:bg-zinc-800 dark:text-zinc-300">{{ docs|length }}</span>{% endif %}
+    </div>
+    {% if active %}
+      <button type="button" data-open-dialog="upload-lecture" class="mb-4 flex w-full items-center justify-center gap-2 rounded-xl border border-dashed border-indigo-200 bg-indigo-50/60 px-3 py-3 text-sm font-semibold text-indigo-700 hover:border-indigo-400 hover:bg-indigo-50 dark:border-indigo-800 dark:bg-indigo-950/35 dark:text-indigo-300 dark:hover:border-indigo-500 dark:hover:bg-indigo-950">
+        {{ icon('upload') }} Upload lecture
+      </button>
+      <ul class="space-y-2.5">
+        {% for doc in docs %}
+          {% set filename_parts = doc.filename.rsplit('.', 1) %}
+          {% set filetype = filename_parts[-1]|upper if filename_parts|length == 2 and filename_parts[-1] else 'FILE' %}
+          <li>
+            <a href="/files/{{ doc.id }}" class="group flex min-w-0 items-start gap-2.5 rounded-xl border border-slate-200 bg-white p-3 shadow-sm hover:border-indigo-200 hover:bg-indigo-50/45 dark:border-zinc-800 dark:bg-zinc-900 dark:hover:border-indigo-800 dark:hover:bg-zinc-800">
+              <span class="mt-0.5 max-w-14 truncate rounded-md bg-slate-100 px-1.5 py-1 text-[.65rem] font-semibold tracking-wide text-slate-600 dark:bg-zinc-800 dark:text-zinc-300">{{ filetype }}</span>
+              <span class="min-w-0 flex-1">
+                <span class="block break-words text-sm font-medium">{{ doc.title }}</span>
+                <span class="mt-0.5 block break-words text-xs leading-5 text-slate-500 dark:text-zinc-400">{{ doc.filename }}</span>
+                <span class="mt-1 block text-xs text-slate-500 dark:text-zinc-400">{% if doc.passages %}{{ doc.passages }} searchable passage{{ '' if doc.passages == 1 else 's' }}{% else %}Attachment only · No text extracted{% endif %}</span>
+              </span>
+              <span class="mt-0.5 text-slate-500 group-hover:text-indigo-600 dark:text-zinc-400 dark:group-hover:text-indigo-300">{{ icon('download', 'size-3.5') }}</span>
+            </a>
+          </li>
+        {% else %}
+          <li class="text-sm leading-6 text-slate-500 dark:text-zinc-400">No lectures in this module yet.</li>
+        {% endfor %}
+      </ul>
+    {% else %}
+      <p class="text-sm leading-6 text-slate-500 dark:text-zinc-400">Choose a module to see its lectures and upload files.</p>
+    {% endif %}
+  </aside>
 </div>
+
+{% set dialog_class = "m-auto max-h-[90dvh] w-[calc(100%-2rem)] max-w-md rounded-2xl border border-slate-200 bg-white p-5 text-slate-900 shadow-xl backdrop:bg-slate-950/45 sm:p-6 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-100" %}
+<dialog id="new-module" aria-labelledby="new-module-title" class="{{ dialog_class }}">
+  {{ dialog_header('new-module-title', 'New module') }}
+  <form method="post" action="/modules" class="space-y-4">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <div>
+      <label class="{{ label }}" for="module-name">Module name</label>
+      <input class="{{ field }}" id="module-name" name="name" placeholder="e.g. Data Structures" required autofocus>
+    </div>
+    <div>
+      <label class="{{ label }}" for="module-code">Module code</label>
+      <input class="{{ field }}" id="module-code" name="code" placeholder="e.g. CS101" required>
+    </div>
+    <div class="flex justify-end gap-2">
+      <button type="button" data-close-dialog class="{{ secondary }}">Cancel</button>
+      <button class="{{ primary }}">Create module</button>
+    </div>
+  </form>
+</dialog>
+
+{% if active %}
+  <dialog id="upload-lecture" aria-labelledby="upload-lecture-title" class="{{ dialog_class }}">
+    {{ dialog_header('upload-lecture-title', 'Upload lecture') }}
+    <form action="/import" method="post" enctype="multipart/form-data" class="space-y-4">
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      <input type="hidden" name="module" value="{{ active.code }}">
+      <div>
+        <label class="{{ label }}" for="lecture-title">Lecture name</label>
+        <input class="{{ field }}" id="lecture-title" name="title" placeholder="Enter the lecture title" required autofocus>
+      </div>
+      <label class="relative flex cursor-pointer flex-col items-center gap-2 rounded-xl border border-dashed border-indigo-200 bg-indigo-50/50 p-4 text-center text-sm text-indigo-700 hover:border-indigo-400 focus-within:ring-2 focus-within:ring-indigo-500 dark:border-indigo-800 dark:bg-indigo-950/30 dark:text-indigo-300">
+        {{ icon('upload', 'size-5') }}
+        <span id="chosen-file" class="max-w-full break-all font-medium">Choose or drop a lecture file</span>
+        <span class="text-xs text-slate-600 dark:text-zinc-400">Up to 128 MB per file and {{ pdf_page_limit }} pages per PDF</span>
+        <input aria-label="Lecture file" id="lecture-file" type="file" name="material" class="absolute inset-0 h-full w-full cursor-pointer opacity-0" required>
+      </label>
+      <label class="flex items-start gap-2 text-sm text-slate-700 dark:text-zinc-300">
+        <input type="checkbox" name="ocr" value="true" class="mt-1 size-4 accent-indigo-600">
+        Read image-only PDF pages
+      </label>
+      <div class="flex justify-end gap-2">
+        <button type="button" data-close-dialog class="{{ secondary }}">Cancel</button>
+        <button class="{{ primary }}">Import lecture</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="remove-module" aria-labelledby="remove-module-title" class="{{ dialog_class }}">
+    {{ dialog_header('remove-module-title', 'Remove module') }}
+    <p class="mb-5 text-sm leading-6 text-slate-600 dark:text-zinc-400">
+      Permanently remove <strong>{{ active.name }}</strong> ({{ active.code }}) and its lectures, uploaded files, and searchable passages from your library?
+    </p>
+    <form method="post" action="/modules/{{ active.id }}/remove" class="flex flex-wrap justify-end gap-2">
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      <button type="button" data-close-dialog class="{{ secondary }}" autofocus>Cancel</button>
+      <button class="rounded-xl bg-rose-700 px-3.5 py-2.5 text-sm font-semibold text-white hover:bg-rose-600">Permanently remove module</button>
+    </form>
+  </dialog>
+{% endif %}
+{% endblock %}
+
+{% block scripts %}
+<script>
+  document.querySelectorAll("[data-open-dialog]").forEach(button => {
+    button.addEventListener("click", () => {
+      document.getElementById(button.dataset.openDialog).showModal();
+    });
+  });
+  document.querySelectorAll("[data-close-dialog]").forEach(button => {
+    button.addEventListener("click", () => button.closest("dialog").close());
+  });
+
+  const moduleOptions = document.getElementById("module-options");
+  if (moduleOptions) {
+    document.addEventListener("click", event => {
+      if (!moduleOptions.contains(event.target)) moduleOptions.open = false;
+    });
+    moduleOptions.addEventListener("keydown", event => {
+      if (event.key === "Escape" && moduleOptions.open) {
+        moduleOptions.open = false;
+        moduleOptions.querySelector("summary").focus();
+      }
+    });
+    document.getElementById("remove-module").addEventListener("close", () => {
+      moduleOptions.open = false;
+      moduleOptions.querySelector("summary").focus();
+    });
+  }
+
+  const questionInput = document.getElementById("question");
+  document.querySelectorAll("[data-question]").forEach(button => {
+    button.addEventListener("click", () => {
+      questionInput.value = button.dataset.question;
+      questionInput.form.requestSubmit();
+    });
+  });
+
+  const lectureFile = document.getElementById("lecture-file");
+  if (lectureFile) {
+    lectureFile.addEventListener("change", () => {
+      document.getElementById("chosen-file").textContent =
+        lectureFile.files[0]?.name || "Choose or drop a lecture file";
+    });
+  }
+</script>
 {% endblock %}

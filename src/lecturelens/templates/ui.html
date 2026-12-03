@@ -1,0 +1,57 @@
+{% set field = "w-full rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-sm text-slate-900 placeholder:text-slate-500 focus-visible:border-indigo-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500/25 dark:border-zinc-800 dark:bg-zinc-950 dark:text-zinc-100 dark:placeholder:text-zinc-500" %}
+{% set label = "mb-1.5 block text-sm font-medium text-slate-700 dark:text-zinc-300" %}
+{% set primary = "inline-flex items-center justify-center gap-2 rounded-xl bg-indigo-600 px-3.5 py-2.5 text-sm font-semibold text-white shadow-sm hover:bg-indigo-500" %}
+{% set secondary = "inline-flex items-center justify-center gap-2 rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-300 dark:hover:bg-zinc-800" %}
+
+{% macro icon(name, size='size-4') -%}
+  <svg class="{{ size }} shrink-0" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"
+       fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"
+       stroke-linejoin="round" aria-hidden="true" focusable="false">
+    {% if name == 'logo' %}
+      <path d="M3 5.5c3.6-.9 6.6-.1 9 2 2.4-2.1 5.4-2.9 9-2v13c-3.6-.9-6.6-.1-9 2-2.4-2.1-5.4-2.9-9-2zM12 7.5v13M6 9.5c1.2 0 2.2.3 3 1M15 10.5c.8-.7 1.8-1 3-1"/>
+    {% elif name == 'library' %}
+      <path d="M4 6v14M9 4v16M14 6l5-2 4 14-5 2z"/>
+    {% elif name == 'folder' %}
+      <path d="M20 19H4a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2h5l2 2h9a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2Z"/>
+    {% elif name == 'file' %}
+      <path d="M13 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V10zm0 0v7h7M8 14h8m-8 3h5"/>
+    {% elif name == 'plus' %}
+      <path d="M12 5v14M5 12h14"/>
+    {% elif name == 'search' %}
+      <circle cx="11" cy="11" r="6.5"/><path d="m20 20-4.4-4.4"/>
+    {% elif name == 'sparkles' %}
+      <path d="M9.5 2.5 11.6 8.4l5.9 2.1-5.9 2.1-2.1 5.9-2.1-5.9-5.9-2.1 5.9-2.1zM18.5 13.5v7m-3.5-3.5h7"/>
+    {% elif name == 'chevron' %}
+      <path d="m6 9 6 6 6-6"/>
+    {% elif name == 'more' %}
+      <circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/>
+    {% elif name == 'trash' %}
+      <path d="M4 7h16m-10 4v6m4-6v6M6 7l1 13h10l1-13M9 7V4h6v3"/>
+    {% elif name == 'upload' %}
+      <path d="M12 15V3m-5 5 5-5 5 5M4 15v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4"/>
+    {% elif name == 'download' %}
+      <path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4"/>
+    {% elif name == 'eye' %}
+      <path d="M2 12s3.5-6 10-6 10 6 10 6-3.5 6-10 6-10-6-10-6Z"/><circle cx="12" cy="12" r="2.5"/>
+    {% elif name == 'close' %}
+      <path d="m6 6 12 12M18 6 6 18"/>
+    {% elif name == 'moon' %}
+      <path d="M20.8 14.7A8.6 8.6 0 0 1 9.3 3.2a9 9 0 1 0 11.5 11.5Z"/>
+    {% elif name == 'sun' %}
+      <circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5"/>
+    {% elif name == 'logout' %}
+      <path d="M10 5H4v14h6m4-3 4-4-4-4m4 4H8"/>
+    {% elif name == 'lock' %}
+      <rect x="5" y="10" width="14" height="11" rx="2"/><path d="M8 10V7a4 4 0 1 1 8 0v3m-4 4v3"/>
+    {% endif %}
+  </svg>
+{%- endmacro %}
+
+{% macro dialog_header(id, title) -%}
+  <div class="mb-5 flex items-center justify-between gap-3">
+    <h2 id="{{ id }}" class="text-lg font-semibold tracking-tight">{{ title }}</h2>
+    <button type="button" data-close-dialog aria-label="Close" class="rounded-lg p-2 text-slate-500 hover:bg-slate-100 dark:text-zinc-400 dark:hover:bg-zinc-800">
+      {{ icon('close') }}
+    </button>
+  </div>
+{%- endmacro %}

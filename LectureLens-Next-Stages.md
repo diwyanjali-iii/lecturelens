@@ -1,32 +1,32 @@
 # LectureLens — next stages to build
 
-**Roadmap as of 2 December 2026**
+**Updated 3 December 2026**
 
-Start with the PDF source viewer. LectureLens already finds a passage and records its page number. The next improvement is to let a student check that passage against the original slide while keeping their question and results on screen.
+## Stage 1 — Show the cited PDF page
 
-## Stage 1 — Open the cited PDF page beside a result
+- [x] Add **View source** to PDF search results. Each preview uses the document and one-based page number from the citation.
+- [x] Render the page on demand from the signed-in account’s library. Keep the original file link available for download.
+- [x] Place the preview beside the selected result on desktop and below it on smaller screens.
 
-- [ ] Add a **View source** action to PDF search results. Pass the saved document ID and the cited page number to the viewer.
-- [ ] Serve the PDF from the signed-in user's library through an inline preview route. Keep the existing download action available.
-- [ ] On desktop, show the page beside the results. On a narrow screen, show it below the selected passage. Switching results should update the preview and preserve the question.
+## Stage 2 — Search across modules
 
-**Acceptance test:** In a test account, import the ITSA introduction PDF and ask “How much are the assignment and exam worth?” Open the page 2 result and verify that the slide shows 40% for the assignment and 60% for the exam. Select a result from another page and check that the viewer follows it. Verify that another account cannot open the first account's PDF through its preview link.
-
-## Stage 2 — Search across all modules
-
-- [ ] Add an **All modules** option to the library landing page. Keep the existing search box inside each module for focused study.
-- [ ] Reuse the current embedding and ranking code. For an all-module query, include passages from every module owned by the signed-in user and rank them together.
-- [ ] Label each result with its module, lecture title, filename, and source location. PDF results should open in the Stage 1 viewer.
-
-**Acceptance test:** Import related lectures into two modules and ask a question covered by both. Verify that all-module search can return passages from either module. Repeat inside one module and check that every result belongs to it. Repeat with a second account to check that its results stay private.
+- [x] Add **All modules** as a search scope. A module page still defaults to that module.
+- [x] Rank matching passages together across the signed-in account’s modules.
+- [x] Show the module, lecture title, filename, and source location on each result.
 
 ## Stage 3 — Validate the search release
 
-- [ ] Use a small set of shareable lectures and write five study questions with expected files and pages before running the searches. Include a paraphrased question and one whose answer appears on an image-only slide.
-- [ ] Record the first result, the rank of the expected passage, and whether **View source** opens the correct slide. Use these observations to distinguish ranking issues from OCR or citation issues.
-- [ ] Run the automated tests and repeat one import-to-search session offline after the models are cached. Document how to start the app and try the sample lecture in the README.
+I imported two real ITSA lectures into a temporary test account and ran five questions with the cached model offline. I selected the expected citations before running the searches.
 
-**Release checkpoint:** A student can follow the README, import a lecture, find a relevant passage, and verify it on the cited slide. Save the five-question results with the release so future changes can be compared against them.
+| Question | Expected source | First result | Expected rank |
+| --- | --- | --- | ---: |
+| How much are the assignment and exam worth? | Lesson 1, p. 2 | Lesson 1, p. 2 | 1 |
+| What am I expected to learn about CPU architecture? | Lesson 1, p. 3 | Lesson 1, p. 3 | 1 |
+| What is the difference between CPU architecture and computer architecture in the hospital example? | Lesson 1, p. 13 (OCR) | Lesson 1, p. 17 | 2 |
+| Which register points to the next instruction the processor should fetch? | Lesson 2, p. 9 | Lesson 2, p. 9 | 1 |
+| What are addressing modes used for when locating an instruction's operand? | Lesson 2, p. 19 | Lesson 2, p. 19 | 1 |
+
+Lesson 1 is the Introduction lecture. Lesson 2 is CPU Architecture. Every PDF preview in the returned results matched the page image rendered directly from the original PDF. A separate scoped search returned only the selected module. The automated tests also exercise account isolation, unauthenticated preview requests, and out-of-range pages.
 
 ## Optional study features from the original proposal
 

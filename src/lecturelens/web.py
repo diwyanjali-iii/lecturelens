@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Annotated
 from urllib.parse import urlencode
 
+import pymupdf
 import uvicorn
 from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
@@ -18,6 +19,7 @@ from lecturelens.accounts import Accounts
 from lecturelens.db.connection import get_connection, init_db
 from lecturelens.services.document_store import store_pages
 from lecturelens.services.lecture_files import extract_material
+from lecturelens.services.pdf_extractor import PDF_PAGE_LIMIT, PDFPageLimitError
 from lecturelens.services.search import search_passages
 
 
@@ -30,6 +32,7 @@ def create_app(database: Path):
     templates = Environment(
         loader=PackageLoader("lecturelens", "templates"), autoescape=select_autoescape()
     )
+    templates.globals["pdf_page_limit"] = PDF_PAGE_LIMIT
     folder = Path(__file__).with_name("templates")
 
     @app.get("/preview-version")
@@ -145,6 +148,20 @@ def create_app(database: Path):
                 WHERE d.module_id=? GROUP BY d.id ORDER BY m.title""",
                 (active["id"],),
             ).fetchall()
+        sources = {}
+        if results:
+            ids = tuple(dict.fromkeys(hit["document_id"] for hit in results))
+            placeholders = ", ".join("?" for _ in ids)
+            sources = {
+                row["id"]: row
+                for row in conn.execute(
+                    f"""SELECT d.id, d.filename, m.title, m.unit, modules.name AS module_name
+                    FROM documents d JOIN materials m ON m.document_id = d.id
+                    JOIN modules ON modules.id = d.module_id
+                    WHERE d.id IN ({placeholders})""",
+                    ids,
+                )
+            }
         return page(
             request,
             user=user,
@@ -153,7 +170,7 @@ def create_app(database: Path):
             docs=docs,
             question=question,
             results=results,
-            by_id={d["id"]: d for d in docs},
+            by_id=sources,
             message=message,
             status=status,
         )
@@ -209,24 +226,38 @@ def create_app(database: Path):
         return redirect("/")
 
     @app.get("/search")
-    def search(request: Request, module: str, question: str):
+    def search(request: Request, question: str, module: str = ""):
         user = current(request)
         if not user:
             return redirect("/login")
         with closing(library(user)) as conn:
-            row = conn.execute(
-                "SELECT id FROM modules WHERE code=?", (module,)
-            ).fetchone()
-            if not row or not question.strip():
+            module_id = None
+            if module:
+                row = conn.execute(
+                    "SELECT id FROM modules WHERE code=?", (module,)
+                ).fetchone()
+                if row is None:
+                    return render(
+                        request,
+                        conn,
+                        user,
+                        module,
+                        question,
+                        message="This module could not be found.",
+                        status=404,
+                    )
+                module_id = row["id"]
+            if not question.strip():
                 return render(
                     request,
                     conn,
                     user,
                     module,
-                    message="Choose a module and enter a question.",
+                    question,
+                    message="Enter a question.",
                     status=400,
                 )
-            hits = search_passages(conn, row["id"], question.strip())
+            hits = search_passages(conn, module_id, question)
             return render(request, conn, user, module, question, hits)
 
     @app.post("/import")
@@ -269,6 +300,8 @@ def create_app(database: Path):
                 )
             try:
                 unit, pages = extract_material(filename, data, ocr)
+            except PDFPageLimitError as exc:
+                return render(request, conn, user, module, message=str(exc), status=413)
             except Exception as exc:  # noqa: BLE001 -- optional decoders use different exception types
                 logging.getLogger(__name__).warning(
                     "Attachment stored without indexing (%s)", type(exc).__name__
@@ -295,6 +328,35 @@ def create_app(database: Path):
                         (len(pages), doc_id),
                     )
             return redirect("/", module=module)
+
+    @app.get("/files/{doc_id}/pages/{page_number}")
+    def preview_pdf_page(request: Request, doc_id: int, page_number: int):
+        user = current(request)
+        if not user:
+            return redirect("/login")
+        with closing(library(user)) as conn:
+            row = conn.execute(
+                "SELECT original FROM materials WHERE document_id = ? AND unit = 'Page'",
+                (doc_id,),
+            ).fetchone()
+        if row is None:
+            raise HTTPException(404, "PDF page unavailable.")
+        try:
+            with pymupdf.open(stream=row["original"], filetype="pdf") as pdf:
+                if not pdf.is_pdf or not 1 <= page_number <= len(pdf):
+                    raise HTTPException(404, "PDF page unavailable.")
+                page = pdf[page_number - 1]
+                # Limit the longest rendered side, even for unusually large slides.
+                scale = min(2.0, 1600 / max(page.rect.width, page.rect.height))
+                pixmap = page.get_pixmap(matrix=pymupdf.Matrix(scale, scale))
+                png = pixmap.tobytes("png")
+        except (pymupdf.FileDataError, ValueError, RuntimeError) as exc:
+            raise HTTPException(404, "PDF page unavailable.") from exc
+        return Response(
+            png,
+            media_type="image/png",
+            headers={"Cache-Control": "private, no-store"},
+        )
 
     @app.get("/files/{doc_id}")
     def download(request: Request, doc_id: int):
