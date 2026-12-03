@@ -266,74 +266,126 @@ def create_app(database: Path = Path("lectures.db")):
             hits = search_passages(conn, module_id, question)
             return render(request, conn, user, module, question, hits)
 
+    def save_material(conn, module_id, material, title, ocr):
+        filename = Path(material.filename or "").name
+        if not filename.strip():
+            raise HTTPException(400, "Choose a lecture file.")
+        data = material.file.read(128 * 1024**2 + 1)
+        if len(data) > 128 * 1024**2:
+            raise HTTPException(413, "Choose a file under 128 MB.")
+        try:
+            unit, pages = extract_material(filename, data, ocr)
+        except PDFPageLimitError as exc:
+            raise HTTPException(413, str(exc)) from exc
+        except Exception as exc:  # noqa: BLE001 -- optional decoders use different exception types
+            logging.getLogger(__name__).warning(
+                "Attachment stored without indexing (%s)", type(exc).__name__
+            )
+            # Keep the original available even if a decoder cannot read it.
+            unit, pages = "File", []
+
+        default_title = Path(filename).stem.strip() or filename
+        with conn:
+            conn.execute("BEGIN")
+            doc_id = store_pages(conn, module_id, filename, data, pages, backfill=True)
+            conn.execute(
+                """INSERT INTO materials (document_id, title, unit, original)
+                   VALUES (?, ?, ?, ?) ON CONFLICT(document_id) DO NOTHING""",
+                (doc_id, title or default_title, unit, data),
+            )
+            if title:
+                conn.execute(
+                    "UPDATE materials SET title=? WHERE document_id=?", (title, doc_id)
+                )
+            if pages:
+                conn.execute(
+                    "UPDATE materials SET unit=? WHERE document_id=?", (unit, doc_id)
+                )
+                conn.execute(
+                    "UPDATE documents SET page_count=? WHERE id=?", (len(pages), doc_id)
+                )
+
     @app.post("/import")
     def upload(
         request: Request,
         module: str = Form(),
-        title: str = Form(),
         csrf: str = Form(),
-        material: Annotated[UploadFile, File()] = ...,
+        material: Annotated[list[UploadFile], File()] = ...,
         ocr: bool = Form(False),
+        title: str = Form(""),
     ):
         user = current(request)
         if not user:
             return redirect("/login")
         check(request, csrf)
-        filename = Path(material.filename or "").name
-        title = title.strip()
         with closing(library(user)) as conn:
             row = conn.execute(
                 "SELECT id FROM modules WHERE code=?", (module,)
             ).fetchone()
-            if not row or not filename or not title:
+            if not row:
+                return render(
+                    request, conn, user, module, message="Choose a module.", status=400
+                )
+
+            # Honor explicit titles from existing single-file clients.
+            custom_title = title.strip() if len(material) == 1 else ""
+            errors = []
+            failure_status = 400
+            for upload_file in material:
+                try:
+                    save_material(conn, row["id"], upload_file, custom_title, ocr)
+                except HTTPException as exc:
+                    failure_status = exc.status_code
+                    name = upload_file.filename or "Unnamed file"
+                    errors.append(f"{name}: {exc.detail}")
+
+            if errors:
+                imported = len(material) - len(errors)
+                message = " ".join(errors)
+                if len(material) > 1:
+                    message = f"Imported {imported} of {len(material)} files. {message}"
                 return render(
                     request,
                     conn,
                     user,
                     module,
-                    message="Choose a module, name the lecture and select a file.",
+                    message=message,
+                    status=200 if imported else failure_status,
+                )
+        return redirect("/", module=module)
+
+    @app.post("/files/{doc_id}/rename")
+    def rename_lecture(
+        request: Request, doc_id: int, title: str = Form(), csrf: str = Form()
+    ):
+        user = current(request)
+        if not user:
+            return redirect("/login")
+        check(request, csrf)
+        with closing(library(user)) as conn, conn:
+            source = conn.execute(
+                """SELECT modules.code FROM materials
+                   JOIN documents ON documents.id = materials.document_id
+                   JOIN modules ON modules.id = documents.module_id
+                   WHERE materials.document_id = ?""",
+                (doc_id,),
+            ).fetchone()
+            if not source:
+                raise HTTPException(404, "Lecture unavailable.")
+            if not title.strip():
+                return render(
+                    request,
+                    conn,
+                    user,
+                    source["code"],
+                    message="Enter a lecture title.",
                     status=400,
                 )
-            data = material.file.read(128 * 1024**2 + 1)
-            if len(data) > 128 * 1024**2:
-                return render(
-                    request,
-                    conn,
-                    user,
-                    module,
-                    message="Choose a file under 128 MB.",
-                    status=413,
-                )
-            try:
-                unit, pages = extract_material(filename, data, ocr)
-            except PDFPageLimitError as exc:
-                return render(request, conn, user, module, message=str(exc), status=413)
-            except Exception as exc:  # noqa: BLE001 -- optional decoders use different exception types
-                logging.getLogger(__name__).warning(
-                    "Attachment stored without indexing (%s)", type(exc).__name__
-                )
-                # Keep the original available even if a decoder cannot read it.
-                unit, pages = "File", []
-            with conn:
-                conn.execute("BEGIN")
-                doc_id = store_pages(
-                    conn, row["id"], filename, data, pages, backfill=True
-                )
-                conn.execute(
-                    """INSERT INTO materials VALUES (?,?,?,?) ON CONFLICT(document_id)
-                    DO UPDATE SET title=excluded.title""",
-                    (doc_id, title, unit, data),
-                )
-                if pages:
-                    conn.execute(
-                        "UPDATE materials SET unit=? WHERE document_id=?",
-                        (unit, doc_id),
-                    )
-                    conn.execute(
-                        "UPDATE documents SET page_count=? WHERE id=?",
-                        (len(pages), doc_id),
-                    )
-            return redirect("/", module=module)
+            conn.execute(
+                "UPDATE materials SET title = ? WHERE document_id = ?",
+                (title.strip(), doc_id),
+            )
+        return redirect("/", module=source["code"])
 
     @app.get("/files/{doc_id}/pages/{page_number}")
     def preview_pdf_page(request: Request, doc_id: int, page_number: int):

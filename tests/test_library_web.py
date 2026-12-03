@@ -142,6 +142,22 @@ def test_pdf_import_keeps_page_100_and_rejects_longer_pdfs(tmp_path, monkeypatch
         )
         assert client.get("/files/2").status_code == 404
 
+        mixed = client.post(
+            "/import",
+            data={"module": "CS", "csrf": client.cookies["ll_csrf"]},
+            files=[
+                ("material", ("too-long.pdf", document.tobytes())),
+                (
+                    "material",
+                    ("study-notes.txt", b"Keep valid files in a mixed batch."),
+                ),
+            ],
+        )
+        assert mixed.status_code == 200
+        assert "Imported 1 of 2 files." in mixed.text
+        assert "too-long.pdf: This PDF has 101 pages." in mixed.text
+        assert client.get("/files/2").content == b"Keep valid files in a mixed batch."
+
 
 def test_library_search_previews_the_cited_pdf_page(tmp_path, monkeypatch):
     monkeypatch.setattr(
@@ -199,3 +215,59 @@ def test_library_search_previews_the_cited_pdf_page(tmp_path, monkeypatch):
             "Algorithms citation"
             not in client.get("/search", params={"question": "citation"}).text
         )
+
+
+def test_batch_upload_uses_filenames_and_preserves_renamed_title(tmp_path, monkeypatch):
+    monkeypatch.setattr(
+        search, "_encode", lambda texts: [[1.0] + [0.0] * 383 for _ in texts]
+    )
+    with TestClient(create_app(tmp_path / "library.db")) as client:
+        client.get("/signup")
+        post(client, "/signup", username="student", password="sample passphrase")
+        module = post(client, "/modules", code="CS", name="Computing")
+        assert 'name="material" multiple' in module.text
+
+        filename = "L1. Introduction to Data Structures  Algorithms.txt"
+        files = [
+            ("material", (filename, b"Queues preserve insertion order.")),
+            ("material", ("L2. Stacks.txt", b"Stacks remove items in reverse order.")),
+        ]
+        upload = client.post(
+            "/import",
+            data={"module": "CS", "csrf": client.cookies["ll_csrf"]},
+            files=files,
+        )
+        assert upload.status_code == 200
+        assert (
+            'data-lecture-title="L1. Introduction to Data Structures  Algorithms"'
+            in upload.text
+        )
+        assert 'data-lecture-title="L2. Stacks"' in upload.text
+
+        assert post(client, "/files/1/rename", title="   ").status_code == 400
+        renamed = post(client, "/files/1/rename", title="Queues and Algorithms")
+        assert 'data-lecture-title="Queues and Algorithms"' in renamed.text
+
+        reupload = client.post(
+            "/import",
+            data={"module": "CS", "csrf": client.cookies["ll_csrf"]},
+            files=files,
+        )
+        assert 'data-lecture-title="Queues and Algorithms"' in reupload.text
+        assert client.get("/files/3").status_code == 404
+        download = client.get("/files/1")
+        assert download.content == b"Queues preserve insertion order."
+        assert (
+            "L1.%20Introduction%20to%20Data%20Structures%20%20Algorithms.txt"
+            in download.headers["content-disposition"]
+        )
+
+        result = client.get(
+            "/search", params={"module": "CS", "question": "What is a queue?"}
+        )
+        assert "Queues and Algorithms" in result.text and filename in result.text
+
+        post(client, "/logout")
+        client.get("/signup")
+        post(client, "/signup", username="other", password="different passphrase")
+        assert post(client, "/files/1/rename", title="Other account").status_code == 404

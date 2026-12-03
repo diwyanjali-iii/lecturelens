@@ -47,3 +47,5 @@ summary::-webkit-details-marker { display: none; }
   filter: brightness(.91) contrast(1.55);
   mix-blend-mode: screen;
 }
+
+.lecture-title { white-space: pre-wrap; }
