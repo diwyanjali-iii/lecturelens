@@ -27,3 +27,23 @@ summary::-webkit-details-marker { display: none; }
   }
   .search-hit:has(.source-preview[open]) .source-preview { margin-top: 0; }
 }
+
+/* Crop both logo treatments from the original image. */
+.navbar-brand {
+  display: inline-flex;
+  flex-shrink: 0;
+}
+.navbar-brand > svg {
+  display: block;
+  width: clamp(8.25rem, 20vw, 10.5rem);
+  height: auto;
+  filter: brightness(1.04) contrast(1.18);
+  mix-blend-mode: multiply;
+}
+.navbar-brand-dark { display: none; }
+.dark .navbar-brand-light { display: none; }
+.dark .navbar-brand-dark { display: inline; }
+.dark .navbar-brand > svg {
+  filter: brightness(.91) contrast(1.55);
+  mix-blend-mode: screen;
+}

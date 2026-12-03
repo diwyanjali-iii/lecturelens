@@ -11,7 +11,7 @@ from urllib.parse import urlencode
 import pymupdf
 import uvicorn
 from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
-from fastapi.responses import HTMLResponse, RedirectResponse, Response
+from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse, Response
 from jinja2 import Environment, PackageLoader, select_autoescape
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
@@ -34,6 +34,12 @@ def create_app(database: Path):
     )
     templates.globals["pdf_page_limit"] = PDF_PAGE_LIMIT
     folder = Path(__file__).with_name("templates")
+
+    @app.get("/assets/navbar-logo.jpg", response_class=FileResponse)
+    def navbar_logo():
+        return FileResponse(
+            folder.parent / "assets" / "navbar-logo.jpg", media_type="image/jpeg"
+        )
 
     @app.get("/preview-version")
     def preview_version():
