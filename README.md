@@ -1,6 +1,6 @@
 # LectureLens
 
-LectureLens is a local study app for searching lecture materials by meaning. Create an account on your computer, organize lectures into modules, then ask a question to retrieve passages with their source filenames and locations. Search within one module or across your entire library. Open the cited page beside any PDF result.
+LectureLens is a local study app for searching lecture materials by meaning. Create an account on your computer, organize lectures into modules, then ask a question to retrieve passages with their source filenames and locations. Search within one module or across your entire library. Open cited PDF pages and PowerPoint slides directly from search results.
 
 ## Quick start on macOS
 
@@ -44,9 +44,11 @@ Keep Terminal open and visit [the local LectureLens app](http://127.0.0.1:8765/)
 1. Create a plain-text file named `queues.txt` containing the sentence “A queue removes items in the order they arrived.”
 2. In LectureLens, add a module named **Algorithms** with the code **CS101**.
 3. Select the module, open **Upload lectures**, attach the file, and choose **Import files**. You can select multiple files at once. Each title comes from its filename without the extension. Use **Rename** on a lecture card to change its title.
-4. Ask **Which data structure is first in, first out?** Look for the saved sentence and its source file in the result. To search more than one module, select **All modules**. When a result comes from a PDF, choose **View source** to see the cited page.
+4. Ask **Which data structure is first in, first out?** Look for the saved sentence and its source file in the result. To search more than one module, select **All modules**. Choose **Open page** on a PDF result or **Open slide** on a PowerPoint result to see its cited location.
 
-## Optional setup for images and recordings
+## Optional setup for PowerPoint, images, and recordings
+
+**PowerPoint slides:** Install [LibreOffice](https://www.libreoffice.org/download/download-libreoffice/) for a visual preview of cited PPTX slides. LectureLens looks for the macOS application or the `soffice` command. When rendering is unavailable, **Open slide** shows the cited slide's extracted text.
 
 **English OCR:** To read text in images and image-only PDF slides, install the English Tesseract language data. On macOS:
 

@@ -11,7 +11,13 @@ from urllib.parse import urlencode
 import pymupdf
 import uvicorn
 from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
-from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse, Response
+from fastapi.responses import (
+    FileResponse,
+    HTMLResponse,
+    JSONResponse,
+    RedirectResponse,
+    Response,
+)
 from jinja2 import Environment, PackageLoader, select_autoescape
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
@@ -21,6 +27,7 @@ from lecturelens.services.document_store import store_pages
 from lecturelens.services.lecture_files import extract_material
 from lecturelens.services.pdf_extractor import PDF_PAGE_LIMIT, PDFPageLimitError
 from lecturelens.services.search import search_passages
+from lecturelens.services.slide_preview import page_image, powerpoint_slide_image
 
 
 def create_app(database: Path = Path("lectures.db")):
@@ -403,11 +410,7 @@ def create_app(database: Path = Path("lectures.db")):
             with pymupdf.open(stream=row["original"], filetype="pdf") as pdf:
                 if not pdf.is_pdf or not 1 <= page_number <= len(pdf):
                     raise HTTPException(404, "PDF page unavailable.")
-                page = pdf[page_number - 1]
-                # Limit the longest rendered side, even for unusually large slides.
-                scale = min(2.0, 1600 / max(page.rect.width, page.rect.height))
-                pixmap = page.get_pixmap(matrix=pymupdf.Matrix(scale, scale))
-                png = pixmap.tobytes("png")
+                png = page_image(pdf[page_number - 1])
         except (pymupdf.FileDataError, ValueError, RuntimeError) as exc:
             raise HTTPException(404, "PDF page unavailable.") from exc
         return Response(
@@ -415,6 +418,30 @@ def create_app(database: Path = Path("lectures.db")):
             media_type="image/png",
             headers={"Cache-Control": "private, no-store"},
         )
+
+    @app.get("/files/{doc_id}/slides/{slide_number}")
+    def preview_powerpoint_slide(request: Request, doc_id: int, slide_number: int):
+        user = current(request)
+        if not user:
+            return redirect("/login")
+        with closing(library(user)) as conn:
+            row = conn.execute(
+                """SELECT filename, original FROM documents JOIN materials
+                   ON document_id = id WHERE id = ? AND unit = 'Slide'""",
+                (doc_id,),
+            ).fetchone()
+        if row is None or Path(row["filename"]).suffix.lower() != ".pptx":
+            raise HTTPException(404, "Slide unavailable.")
+
+        _, slides = extract_material(row["filename"], row["original"], False)
+        if not 1 <= slide_number <= len(slides):
+            raise HTTPException(404, "Slide unavailable.")
+
+        headers = {"Cache-Control": "private, no-store"}
+        image = powerpoint_slide_image(row["original"], slide_number)
+        if image is not None:
+            return Response(image, media_type="image/png", headers=headers)
+        return JSONResponse({"text": slides[slide_number - 1][1]}, headers=headers)
 
     @app.get("/files/{doc_id}")
     def download(request: Request, doc_id: int):

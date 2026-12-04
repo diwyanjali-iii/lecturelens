@@ -188,8 +188,10 @@ def test_library_search_previews_the_cited_pdf_page(tmp_path, monkeypatch):
         assert (
             "Algorithms citation" in results.text and "Systems citation" in results.text
         )
-        assert "/files/1/pages/2" in results.text
-        assert "/files/2/pages/2" in results.text
+        assert 'data-citation-url="/files/1/pages/2"' in results.text
+        assert 'data-citation-url="/files/2/pages/2"' in results.text
+        assert 'data-citation-title="A lecture · Page 2"' in results.text
+        assert 'id="citation-page"' in results.text
 
         scoped = client.get("/search", params={"question": "citation", "module": "A"})
         assert (
@@ -215,6 +217,52 @@ def test_library_search_previews_the_cited_pdf_page(tmp_path, monkeypatch):
             "Algorithms citation"
             not in client.get("/search", params={"question": "citation"}).text
         )
+
+
+def test_powerpoint_result_opens_the_cited_slide_in_the_private_library(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setattr(
+        search, "_encode", lambda texts: [[1.0] + [0.0] * 383 for _ in texts]
+    )
+    monkeypatch.setattr(
+        "lecturelens.web.powerpoint_slide_image", lambda original, number: None
+    )
+    with TestClient(create_app(tmp_path / "library.db")) as client:
+        client.get("/signup")
+        post(client, "/signup", username="student", password="sample passphrase")
+        post(client, "/modules", code="DSA", name="Algorithms")
+        slides = Presentation()
+        for title in ["Binary search", "Linear search"]:
+            slide = slides.slides.add_slide(slides.slide_layouts[0])
+            slide.shapes.title.text = title
+        slide.placeholders[1].text = "Compare elements in sequence."
+        file = BytesIO()
+        slides.save(file)
+        upload = client.post(
+            "/import",
+            data={"module": "DSA", "csrf": client.cookies["ll_csrf"]},
+            files={"material": ("Searching.pptx", file.getvalue())},
+        )
+        assert upload.status_code == 200
+
+        results = client.get(
+            "/search", params={"module": "DSA", "question": "Linear search"}
+        )
+        assert "Open slide" in results.text
+        assert 'data-citation-title="Searching · Slide 2"' in results.text
+        assert 'data-citation-url="/files/1/slides/2"' in results.text
+        url = "/files/1/slides/2"
+        preview = client.get(url)
+        assert preview.json()["text"] == "Linear search\nCompare elements in sequence."
+        assert preview.headers["cache-control"] == "private, no-store"
+        assert client.get("/files/1/slides/3").status_code == 404
+
+        post(client, "/logout")
+        assert client.get(url, follow_redirects=False).headers["location"] == "/login"
+        client.get("/signup")
+        post(client, "/signup", username="other", password="another passphrase")
+        assert client.get(url).status_code == 404
 
 
 def test_batch_upload_uses_filenames_and_preserves_renamed_title(tmp_path, monkeypatch):

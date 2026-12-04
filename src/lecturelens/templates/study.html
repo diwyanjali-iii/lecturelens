@@ -92,6 +92,11 @@
           {% for hit in results %}
             {% set source = by_id.get(hit.document_id) %}
             {% if source %}
+              {% set pdf_page_url = '/files/' ~ source.id ~ '/pages/' ~ hit.page_number
+                   if source.unit == 'Page' and source.filename.lower().endswith('.pdf') else '' %}
+              {% set powerpoint_slide_url = '/files/' ~ source.id ~ '/slides/' ~ hit.page_number
+                   if source.unit == 'Slide' and source.filename.lower().endswith('.pptx') else '' %}
+              {% set citation_url = pdf_page_url or powerpoint_slide_url %}
               <article class="search-hit rounded-2xl border border-slate-200 bg-white p-4 shadow-sm sm:p-5 dark:border-zinc-800 dark:bg-zinc-900">
                 <div class="min-w-0">
                   <h3 class="lecture-title break-words text-base font-semibold tracking-tight">{{ source.title }}</h3>
@@ -99,14 +104,22 @@
                     <a class="rounded text-indigo-700 hover:underline dark:text-indigo-300" href="/files/{{ source.id }}">{{ source.filename }}</a> · {{ source.unit }} {{ hit.page_number }}
                   </p>
                   <p class="mt-3 break-words text-sm leading-7 text-slate-700 dark:text-zinc-300">{{ hit.content }}</p>
+                  {% if citation_url %}
+                    <button type="button" class="{{ secondary }} mt-3" data-open-dialog="citation-page"
+                            data-citation-url="{{ citation_url }}"
+                            data-citation-title="{{ source.title }} · {{ source.unit }} {{ hit.page_number }}"
+                            data-citation-file="{{ source.filename }}">
+                      {{ icon('file') }} {{ 'Open slide' if powerpoint_slide_url else 'Open page' }}
+                    </button>
+                  {% endif %}
                 </div>
-                {% if source.unit == 'Page' and source.filename.lower().endswith('.pdf') %}
+                {% if pdf_page_url %}
                   <details class="source-preview group mt-3 min-w-0" name="search-source">
                     <summary class="inline-flex cursor-pointer items-center gap-2 rounded-lg bg-slate-100 px-3 py-2 text-sm font-medium text-indigo-700 hover:bg-indigo-50 dark:bg-zinc-800 dark:text-indigo-300 dark:hover:bg-indigo-950">
                       {{ icon('eye') }} View source · Page {{ hit.page_number }}
                       {{ icon('chevron', 'size-3.5 group-open:rotate-180') }}
                     </summary>
-                    <img src="/files/{{ source.id }}/pages/{{ hit.page_number }}" loading="lazy"
+                    <img src="{{ pdf_page_url }}" loading="lazy"
                          class="mt-3 h-auto w-full rounded-lg border border-slate-200 bg-white dark:border-zinc-800"
                          alt="Page {{ hit.page_number }} of {{ source.title }}">
                   </details>
@@ -184,6 +197,20 @@
 </div>
 
 {% set dialog_class = "m-auto max-h-[90dvh] w-[calc(100%-2rem)] max-w-md rounded-2xl border border-slate-200 bg-white p-5 text-slate-900 shadow-xl backdrop:bg-slate-950/45 sm:p-6 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-100" %}
+{% if results %}
+  <dialog id="citation-page" aria-labelledby="citation-page-title" class="{{ dialog_class|replace('max-w-md', 'max-w-6xl') }}">
+    {{ dialog_header('citation-page-title', 'Cited page') }}
+    <p id="citation-page-file" class="mb-3 break-words text-sm text-slate-500 dark:text-zinc-400"></p>
+    <p id="citation-page-status" class="mb-3 text-sm text-slate-500 dark:text-zinc-400" role="status"></p>
+    <div id="citation-slide-text" class="rounded-lg border border-slate-200 p-4 dark:border-zinc-800" hidden>
+      <h3 class="mb-3 text-sm font-semibold">Slide text</h3>
+      <p class="whitespace-pre-wrap break-words text-sm leading-7"></p>
+    </div>
+    <img id="citation-page-image" class="mx-auto h-auto max-w-full rounded-lg border border-slate-200 bg-white dark:border-zinc-800"
+         alt="" hidden>
+  </dialog>
+{% endif %}
+
 <dialog id="new-module" aria-labelledby="new-module-title" class="{{ dialog_class }}">
   {{ dialog_header('new-module-title', 'New module') }}
   <form method="post" action="/modules" class="space-y-4">
@@ -271,6 +298,63 @@
   document.querySelectorAll("[data-close-dialog]").forEach(button => {
     button.addEventListener("click", () => button.closest("dialog").close());
   });
+
+  const citationViewer = document.getElementById("citation-page");
+  if (citationViewer) {
+    const image = document.getElementById("citation-page-image");
+    const status = document.getElementById("citation-page-status");
+    const slideText = document.getElementById("citation-slide-text");
+    let pending;
+    let imageUrl;
+
+    function clearPreview() {
+      pending?.abort();
+      image.hidden = true;
+      image.removeAttribute("src");
+      if (imageUrl) URL.revokeObjectURL(imageUrl);
+      imageUrl = undefined;
+      slideText.hidden = true;
+    }
+
+    citationViewer.addEventListener("close", () => {
+      if (!citationViewer.open) clearPreview();
+    });
+    document.querySelectorAll("[data-citation-url]").forEach(button => {
+      button.addEventListener("click", async () => {
+        clearPreview();
+        pending = new AbortController();
+        const { signal } = pending;
+        const { citationTitle, citationFile, citationUrl } = button.dataset;
+        document.getElementById("citation-page-title").textContent = citationTitle;
+        document.getElementById("citation-page-file").textContent = citationFile;
+        status.textContent = "Loading source…";
+        try {
+          const response = await fetch(citationUrl, { signal });
+          if (!response.ok) throw new Error("Source unavailable");
+          if (response.headers.get("content-type") === "image/png") {
+            const blob = await response.blob();
+            if (signal.aborted) return;
+            imageUrl = URL.createObjectURL(blob);
+            image.alt = citationTitle;
+            image.src = imageUrl;
+            await image.decode();
+            if (signal.aborted) return;
+            image.hidden = false;
+            status.textContent = "";
+          } else {
+            const { text } = await response.json();
+            if (signal.aborted) return;
+            slideText.querySelector("p").textContent =
+              text.trim() || "This slide has no extractable text.";
+            slideText.hidden = false;
+            status.textContent = "Showing extracted text because a visual preview is unavailable.";
+          }
+        } catch {
+          if (!signal.aborted) status.textContent = "This source could not be loaded.";
+        }
+      });
+    });
+  }
 
   const moduleOptions = document.getElementById("module-options");
   if (moduleOptions) {
