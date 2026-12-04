@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% from "ui.html" import field, label, primary, icon %}
+{% from "ui.html" import field, label, primary, secondary, icon %}
 {% block title %}{{ 'Create account' if signup else 'Sign in' }}{% endblock %}
 {% block content %}
 <main class="flex min-h-[calc(100dvh-4rem)] items-start justify-center bg-[radial-gradient(ellipse_at_top,_var(--tw-gradient-stops))] from-indigo-100/70 to-transparent px-4 py-12 sm:py-24 dark:from-indigo-950/50">
@@ -20,9 +20,17 @@
       </div>
       <div>
         <label class="{{ label }}" for="password">Password</label>
-        <input class="{{ field }}" id="password" type="password" name="password" maxlength="512"
-               autocomplete="{{ 'new-password' if signup else 'current-password' }}"
-               {% if signup %}minlength="8" placeholder="At least 8 characters"{% endif %} required>
+        <div class="flex gap-2">
+          <input class="{{ field }} min-w-0" id="password" type="password" name="password" maxlength="512"
+                 autocomplete="{{ 'new-password' if signup else 'current-password' }}"
+                 {% if signup %}minlength="8" placeholder="At least 8 characters"{% endif %} required>
+          <div class="shrink-0" hidden>
+            <button id="toggle-password" type="button" class="{{ secondary }} h-full"
+                    aria-controls="password" aria-label="Show password">
+              {{ icon('eye') }} <span>Show</span>
+            </button>
+          </div>
+        </div>
       </div>
       <button class="{{ primary }} w-full">{{ 'Create account' if signup else 'Sign in' }}</button>
     </form>
@@ -33,4 +41,22 @@
     </p>
   </section>
 </main>
+{% endblock %}
+
+{% block scripts %}
+<script>
+  (() => {
+    const password = document.getElementById("password");
+    const toggle = document.getElementById("toggle-password");
+    const label = toggle.querySelector("span");
+
+    toggle.addEventListener("click", () => {
+      const show = password.type === "password";
+      password.type = show ? "text" : "password";
+      label.textContent = show ? "Hide" : "Show";
+      toggle.setAttribute("aria-label", show ? "Hide password" : "Show password");
+    });
+    toggle.parentElement.hidden = false;
+  })();
+</script>
 {% endblock %}
