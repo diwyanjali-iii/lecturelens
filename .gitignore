@@ -10,3 +10,7 @@ data/uploads/
 *.db-wal
 *.db-shm
 *.db-journal
+
+# Local planning documents
+/LectureLens-Next-Stages.md
+/LectureLens-Project-Proposal.md
