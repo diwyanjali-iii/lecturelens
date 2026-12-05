@@ -1,6 +1,7 @@
 from io import BytesIO
 
 import pymupdf
+import pytest
 from docx import Document
 from fastapi.testclient import TestClient
 from openpyxl import Workbook
@@ -9,6 +10,12 @@ from pptx import Presentation
 from lecturelens.services import search
 from lecturelens.services.lecture_files import extract_material
 from lecturelens.web import create_app
+
+
+@pytest.fixture(autouse=True)
+def use_deterministic_search(monkeypatch):
+    monkeypatch.delenv("LECTURELENS_EMBEDDING_MODEL", raising=False)
+    monkeypatch.setattr(search, "_reranker", lambda: None)
 
 
 def post(client, url, **fields):
@@ -319,3 +326,33 @@ def test_batch_upload_uses_filenames_and_preserves_renamed_title(tmp_path, monke
         client.get("/signup")
         post(client, "/signup", username="other", password="different passphrase")
         assert post(client, "/files/1/rename", title="Other account").status_code == 404
+
+
+def test_search_distinguishes_weak_matches_from_an_empty_module(tmp_path, monkeypatch):
+    monkeypatch.setattr(
+        search, "_encode", lambda texts: [[1.0] + [0.0] * 383 for _ in texts]
+    )
+
+    class Reranker:
+        def predict(self, pairs, **kwargs):
+            return [-10.0] * len(pairs)
+
+    monkeypatch.setattr(search, "_reranker", Reranker)
+    with TestClient(create_app(tmp_path / "library.db")) as client:
+        client.get("/signup")
+        post(client, "/signup", username="student", password="sample passphrase")
+        post(client, "/modules", code="A", name="Algorithms")
+        params = {"module": "A", "question": "How does a telescope focus?"}
+        assert (
+            "There are no searchable passages"
+            in client.get("/search", params=params).text
+        )
+        client.post(
+            "/import",
+            data={"module": "A", "csrf": client.cookies["ll_csrf"]},
+            files={"material": ("notes.txt", b"A queue serves the oldest item first.")},
+        )
+        result = client.get("/search", params=params)
+        assert result.status_code == 200
+        assert "No confident match" in result.text
+        assert "search-hit rounded" not in result.text

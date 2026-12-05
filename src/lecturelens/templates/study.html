@@ -89,6 +89,35 @@
       {% else %}
         <section class="flex-1 space-y-3 py-6" aria-labelledby="matches-heading">
           <h2 id="matches-heading" class="text-lg font-semibold tracking-tight">Matching passages</h2>
+          {% if results %}
+            <form method="post" action="/answer">
+              <input type="hidden" name="csrf" value="{{ csrf }}">
+              <input type="hidden" name="question" value="{{ question }}">
+              <input type="hidden" name="module" value="{{ active.code if active else '' }}">
+              <button class="{{ secondary }}">{{ icon('sparkles') }} Build cited answer</button>
+            </form>
+          {% endif %}
+          {% if answer or answer_message %}
+            <section class="rounded-2xl border border-slate-200 bg-white p-4 dark:border-zinc-800 dark:bg-zinc-900" aria-label="Cited answer">
+              <h3 class="font-semibold">Cited answer</h3>
+              {% if answer_message %}
+                <p class="mt-2 text-sm" role="status">{{ answer_message }}</p>
+              {% elif answer.claims %}
+                <ul class="mt-2 space-y-2 text-sm leading-6">
+                  {% for number, text in answer.claims %}
+                    {% set match = results[number - 1] %}
+                    {% set citation = by_id.get(match.document_id) %}
+                    <li>“{{ text }}” {% if citation %}<a href="#hit-{{ match.id }}" class="text-indigo-700 underline dark:text-indigo-300">{{ citation.title }} · {{ citation.unit }} {{ match.page_number }}</a>{% endif %}</li>
+                  {% endfor %}
+                </ul>
+              {% else %}
+                <p class="mt-2 text-sm" role="status">The passages did not support a direct answer.</p>
+              {% endif %}
+              {% if answer and answer.rejected %}
+                <p class="mt-2 text-sm" role="status">Unverified claims were omitted ({{ answer.rejected }}).</p>
+              {% endif %}
+            </section>
+          {% endif %}
           {% for hit in results %}
             {% set source = by_id.get(hit.document_id) %}
             {% if source %}
@@ -97,7 +126,7 @@
               {% set powerpoint_slide_url = '/files/' ~ source.id ~ '/slides/' ~ hit.page_number
                    if source.unit == 'Slide' and source.filename.lower().endswith('.pptx') else '' %}
               {% set citation_url = pdf_page_url or powerpoint_slide_url %}
-              <article class="search-hit rounded-2xl border border-slate-200 bg-white p-4 shadow-sm sm:p-5 dark:border-zinc-800 dark:bg-zinc-900">
+              <article id="hit-{{ hit.id }}" class="search-hit rounded-2xl border border-slate-200 bg-white p-4 shadow-sm sm:p-5 dark:border-zinc-800 dark:bg-zinc-900">
                 <div class="min-w-0">
                   <h3 class="lecture-title break-words text-base font-semibold tracking-tight">{{ source.title }}</h3>
                   <p class="mt-1 break-words text-xs leading-5 text-slate-500 dark:text-zinc-400">{{ source.module_name }} ·
@@ -127,7 +156,7 @@
               </article>
             {% endif %}
           {% else %}
-            <p class="rounded-2xl border border-dashed border-slate-200 p-6 text-sm text-slate-600 dark:border-zinc-800 dark:text-zinc-400">There are no searchable passages in this selection yet.</p>
+            <p class="rounded-2xl border border-dashed border-slate-200 p-6 text-sm text-slate-600 dark:border-zinc-800 dark:text-zinc-400">{{ 'No confident match. Try a more specific question or choose a different module.' if no_confident_match else 'There are no searchable passages in this selection yet.' }}</p>
           {% endfor %}
         </section>
       {% endif %}
@@ -184,7 +213,14 @@
               <button type="button" data-open-dialog="rename-lecture" data-rename-url="/files/{{ doc.id }}/rename"
                       data-lecture-title="{{ doc.title }}" aria-label="Rename {{ doc.title }}"
                       class="rounded-lg px-2 py-1 text-xs font-medium text-indigo-700 hover:bg-indigo-50 dark:text-indigo-300 dark:hover:bg-indigo-950">Rename</button>
+              <button type="button" class="rounded-lg px-2 py-1 text-xs font-medium text-indigo-700 hover:underline dark:text-indigo-300"
+                      data-open-dialog="replace-lecture" data-replace-url="/files/{{ doc.id }}/replace"
+                      aria-label="Replace or run OCR for {{ doc.title }}">Replace or run OCR</button>
             </div>
+            <p id="index-progress-{{ doc.id }}" class="px-3 text-xs text-slate-600 dark:text-zinc-300" role="status"></p>
+            {% if doc.scanned %}
+              <p class="px-3 pb-2 text-xs">{{ doc.scanned }} image-only page{{ '' if doc.scanned == 1 else 's' }}{% if doc.mode == 'off' %} · OCR available{% elif doc.weak %} · {{ doc.weak }} OCR page{{ ' needs' if doc.weak == 1 else 's need' }} review{% endif %}</p>
+            {% endif %}
           </li>
         {% else %}
           <li class="text-sm leading-6 text-slate-500 dark:text-zinc-400">No lectures in this module yet.</li>
@@ -247,6 +283,10 @@
         <input type="checkbox" name="ocr" value="true" class="mt-1 size-4 accent-indigo-600">
         Read image-only PDF pages
       </label>
+      <label class="flex items-start gap-2 text-sm">
+        <input type="checkbox" name="handwritten" value="true" class="mt-1 size-4 accent-indigo-600">
+        Read handwriting in scanned pages or images
+      </label>
       <div class="flex justify-end gap-2">
         <button type="button" data-close-dialog class="{{ secondary }}">Cancel</button>
         <button class="{{ primary }}">Import files</button>
@@ -266,6 +306,24 @@
         <button type="button" data-close-dialog class="{{ secondary }}">Cancel</button>
         <button class="{{ primary }}">Save title</button>
       </div>
+    </form>
+  </dialog>
+
+  <dialog id="replace-lecture" aria-labelledby="replace-lecture-title" class="{{ dialog_class }}">
+    {{ dialog_header('replace-lecture-title', 'Replace lecture or run OCR') }}
+    <form method="post" enctype="multipart/form-data" class="space-y-4">
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      <label class="block text-sm">
+        Replacement file (optional for OCR)
+        <input type="file" name="material" class="{{ field }}">
+      </label>
+      <label class="flex items-start gap-2 text-sm">
+        <input name="ocr" type="checkbox" value="true"> Read image-only pages
+      </label>
+      <label class="flex items-start gap-2 text-sm">
+        <input name="handwritten" type="checkbox" value="true"> Read handwriting
+      </label>
+      <button class="{{ primary }}">Re-index lecture</button>
     </form>
   </dialog>
 
@@ -291,6 +349,11 @@
       if (button.dataset.renameUrl) {
         dialog.querySelector("form").action = button.dataset.renameUrl;
         document.getElementById("new-lecture-title").value = button.dataset.lectureTitle;
+      }
+      if (button.dataset.replaceUrl) {
+        const form = dialog.querySelector("form");
+        form.reset();
+        form.action = button.dataset.replaceUrl;
       }
       dialog.showModal();
     });
@@ -372,6 +435,28 @@
       moduleOptions.querySelector("summary").focus();
     });
   }
+
+  {% if active and docs %}
+  async function updateIndexProgress() {
+    try {
+      const params = new URLSearchParams({module: {{ active.code | tojson }}});
+      const response = await fetch("/index-progress?" + params, {cache: "no-store"});
+      if (response.ok) {
+        for (const item of await response.json()) {
+          const row = document.getElementById("index-progress-" + item.id);
+          if (row) {
+            const status = item.indexed >= item.total ? "" :
+              item.failed ? "Indexing paused. Check the cached model." :
+              item.queued ? "Indexing " + item.indexed + " of " + item.total : "";
+            if (row.textContent !== status) row.textContent = status;
+          }
+        }
+      }
+    } catch { /* The server may be restarting after a saved edit. */ }
+    setTimeout(updateIndexProgress, 2000);
+  }
+  updateIndexProgress();
+  {% endif %}
 
   const questionInput = document.getElementById("question");
   document.querySelectorAll("[data-question]").forEach(button => {

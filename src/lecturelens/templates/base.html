@@ -52,6 +52,10 @@
           <span class="hidden dark:block">{{ icon('sun') }}</span>
         </button>
         {% if user %}
+          <a href="/settings" aria-label="Settings" title="Settings"
+             class="inline-flex h-9 items-center gap-2 rounded-lg px-2 text-sm text-slate-700 hover:bg-slate-100 dark:text-zinc-300 dark:hover:bg-zinc-800">
+            {{ icon('settings') }} <span class="hidden sm:inline">Settings</span>
+          </a>
           <form method="post" action="/logout">
             <input type="hidden" name="csrf" value="{{ csrf }}">
             <button aria-label="Sign out" title="Sign out" class="flex h-9 items-center gap-2 rounded-lg px-2 text-sm text-slate-600 hover:bg-slate-100 dark:text-zinc-300 dark:hover:bg-zinc-800">
@@ -84,7 +88,7 @@
         try {
           const response = await fetch("/preview-version", {cache: "no-store"});
           if (response.ok && await response.json() !== version) {
-            if (["/", "/search", "/login", "/signup"].includes(location.pathname)) {
+            if (["/", "/search", "/login", "/signup", "/settings"].includes(location.pathname)) {
               location.replace(location.pathname + location.search);
             } else {
               location.replace("/");

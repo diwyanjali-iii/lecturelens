@@ -4,6 +4,9 @@ LectureLens is a local study app for searching lecture materials by meaning. Cre
 
 ## Quick start on macOS
 
+From an existing checkout, run `./scripts/setup` to sync Python packages, cache the search models, and start LectureLens. If uv is unavailable, the script bootstraps it with Python 3 and pip. The first run needs an internet connection.
+
+
 These steps were tested on an Apple Silicon Mac with Python 3.12. Run each command block in **Terminal**. The first setup needs internet access for the tools, dependencies and model. Once those are cached, the app can run locally.
 
 ### 1. Install the tools
@@ -23,13 +26,22 @@ If you already cloned this project, open Terminal in the folder containing `pypr
 
 The sync command creates a folder called `.venv` with the exact package versions from `uv.lock`. The remaining commands use that environment through `uv run`.
 
-### 3. Cache the search model once
+### 3. Cache the search models once
 
 ```bash
-uv run python -c 'from sentence_transformers import SentenceTransformer; SentenceTransformer("sentence-transformers/all-MiniLM-L6-v2")'
+uv run python -c 'from sentence_transformers import CrossEncoder, SentenceTransformer; SentenceTransformer("sentence-transformers/all-MiniLM-L6-v2"); CrossEncoder("cross-encoder/ms-marco-MiniLM-L6-v2")'
 ```
 
-Wait for the command to finish. The app loads MiniLM from this computer's model cache when you search.
+LectureLens combines keyword matches with MiniLM embeddings and uses the cross-encoder to rank the best candidates. Both models run locally after setup. If only the embedding model is cached, hybrid search still runs. The first search rebuilds old embeddings to include lecture and slide titles.
+
+To compare BGE embeddings, cache the alternative model and start the app with `LECTURELENS_EMBEDDING_MODEL=bge`:
+
+```bash
+uv run python -c 'from sentence_transformers import SentenceTransformer; SentenceTransformer("BAAI/bge-small-en-v1.5")'
+LECTURELENS_EMBEDDING_MODEL=bge uv run python -m lecturelens.web
+```
+
+Switching embedding models rebuilds the vectors on the next search.
 
 ### 4. Launch LectureLens
 
@@ -67,6 +79,38 @@ uv run python -c 'from faster_whisper import WhisperModel; WhisperModel("base", 
 ```
 
 PDF imports support up to 100 pages per file. LectureLens also extracts text from common documents, slide decks and spreadsheets. Files without extractable content are kept as downloadable attachments.
+
+## Answers, importing, and backups
+
+- **Build cited answer** selects short excerpts from search results using local Ollama. The app checks every excerpt against its cited passage and marks omitted unverified claims. Install [Ollama](https://ollama.com/download), start it with `OLLAMA_NO_CLOUD=1 ollama serve`, and run `ollama pull qwen2.5:0.5b` once. The app connects to the service on this computer.
+- **Upload lectures** reads the source files and queues embeddings in the background. Progress appears on the lecture cards. **Replace or run OCR** can re-index a lecture from a replacement file or run OCR on its existing scan, preserving the lecture title.
+- Image-only PDF pages are flagged. Printed OCR can flag pages with little usable text. To try handwriting OCR on horizontal, single-column notes, cache the model once:
+
+  ```bash
+  uv run python -c 'from lecturelens.services.handwriting import MODEL; from huggingface_hub import snapshot_download; snapshot_download(MODEL, allow_patterns=["*.json", "*.txt", "*.model", "model.safetensors"])'
+  ```
+
+- Set `LECTURELENS_PDF_PAGE_LIMIT` when launching the app to change the 100-page default, up to 1,000 pages.
+- **Settings** switches between cached embedding models. Use **Download backup** to save a ZIP with your modules, original files and indexed passages. **Restore backup** merges it into the signed-in library and skips duplicates by file hash.
+
+## Evaluate search quality
+
+Run a small sample evaluation, or supply your own manifest. The evaluator creates a disposable library, measures exact citations within the module and across all modules, and prints a Markdown table. OCR applies to scanned PDF pages.
+
+```bash
+uv run python -m lecturelens.services.evaluate --demo
+uv run python -m lecturelens.services.evaluate cases.json --ocr both --json-out current.json
+uv run python -m lecturelens.services.evaluate cases.json --baseline current.json
+```
+
+Use paths relative to the manifest. CSV cases are also accepted with `--cases questions.csv` and columns `module,file,position,question`.
+
+```json
+{
+  "sources": [{"module": "DSA", "path": "notes/queues.pdf"}],
+  "cases": [{"module": "DSA", "file": "queues.pdf", "position": 3, "question": "How does a FIFO queue remove items?"}]
+}
+```
 
 ## Working in PyCharm
 

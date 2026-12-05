@@ -1,0 +1,22 @@
+#!/usr/bin/env sh
+set -eu
+
+cd "$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)"
+if command -v uv >/dev/null 2>&1; then
+    uv_cli=$(command -v uv)
+else
+    uv_dir="${XDG_DATA_HOME:-$HOME/.local/share}/lecturelens/setup"
+    uv_cli="$uv_dir/bin/uv"
+    if [ ! -x "$uv_cli" ]; then
+        python3 -m pip install --target "$uv_dir" 'uv==0.13.13'
+    fi
+fi
+
+"$uv_cli" sync --locked --python 3.12
+"$uv_cli" run --locked python - <<'PY'
+from sentence_transformers import CrossEncoder, SentenceTransformer
+
+SentenceTransformer("sentence-transformers/all-MiniLM-L6-v2")
+CrossEncoder("cross-encoder/ms-marco-MiniLM-L6-v2")
+PY
+exec "$uv_cli" run --locked python -m lecturelens.web

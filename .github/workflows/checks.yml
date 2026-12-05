@@ -1,0 +1,31 @@
+name: LectureLens checks
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    runs-on: ubuntu-24.04
+    env:
+      HF_HUB_DISABLE_XET: "1"
+      OMP_NUM_THREADS: "2"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          version: "0.13.13"
+          enable-cache: false
+      - run: uv sync --locked --python 3.12
+      - run: uv run --locked ruff check src tests
+      - run: uv run --locked pytest -q
+      - name: Cache public search models
+        run: uv run --locked python -c 'from sentence_transformers import SentenceTransformer, CrossEncoder; SentenceTransformer("sentence-transformers/all-MiniLM-L6-v2"); CrossEncoder("cross-encoder/ms-marco-MiniLM-L6-v2")'
+      - name: Evaluate citations within modules and across the library
+        env:
+          HF_HUB_OFFLINE: "1"
+        run: uv run --locked python -m lecturelens.services.evaluate --demo --ocr both | tee -a "$GITHUB_STEP_SUMMARY"
+        shell: bash

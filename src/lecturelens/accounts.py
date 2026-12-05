@@ -7,6 +7,14 @@ import time
 from contextlib import closing
 from pathlib import Path
 
+from argon2 import PasswordHasher
+from argon2.exceptions import InvalidHashError, VerificationError
+
+ATTEMPT_WINDOW = 300
+ACCOUNT_ATTEMPT_LIMIT = 5
+CLIENT_ATTEMPT_LIMIT = 50
+_PASSWORDS = PasswordHasher()
+
 
 class Accounts:
     def __init__(self, root: Path):
@@ -18,6 +26,9 @@ class Accounts:
                 CREATE TABLE IF NOT EXISTS users (
                     id INTEGER PRIMARY KEY, username TEXT NOT NULL UNIQUE COLLATE NOCASE,
                     salt BLOB NOT NULL, digest BLOB NOT NULL, library TEXT NOT NULL UNIQUE
+                );
+                CREATE TABLE IF NOT EXISTS login_limits (
+                    key TEXT PRIMARY KEY, expires INTEGER NOT NULL, count INTEGER NOT NULL
                 );
                 CREATE TABLE IF NOT EXISTS sessions (
                     token TEXT PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id),
@@ -32,26 +43,74 @@ class Accounts:
         )
 
     def register(self, username, password):
-        salt = secrets.token_bytes(16)
+        digest = _PASSWORDS.hash(password).encode()
         with closing(sqlite3.connect(self.path)) as db, db:
             db.execute(
                 "INSERT INTO users(username,salt,digest,library) VALUES(?,?,?,?)",
-                (username, salt, self.digest(password, salt), secrets.token_hex(16)),
+                (username, b"", digest, secrets.token_hex(16)),
             )
+
+    def reserve_login(self, username, host):
+        """Reserve an attempt before hashing to bound concurrent login retries."""
+        now = int(time.time())
+        keys = (
+            (self.key("account:" + username.casefold()), ACCOUNT_ATTEMPT_LIMIT),
+            (self.key("client:" + host), CLIENT_ATTEMPT_LIMIT),
+        )
+        with closing(sqlite3.connect(self.path)) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            db.execute("DELETE FROM login_limits WHERE expires<=?", (now,))
+            retry = 0
+            for key, limit in keys:
+                row = db.execute(
+                    "SELECT expires,count FROM login_limits WHERE key=?", (key,)
+                ).fetchone()
+                if row and row[1] >= limit:
+                    retry = max(retry, row[0] - now)
+            if retry:
+                return retry
+            db.executemany(
+                """INSERT INTO login_limits VALUES (?, ?, 1)
+                   ON CONFLICT(key) DO UPDATE SET count=count+1""",
+                ((key, now + ATTEMPT_WINDOW) for key, _ in keys),
+            )
+            return 0
 
     def login(self, username, password):
         with closing(sqlite3.connect(self.path)) as db, db:
             row = db.execute(
-                "SELECT id,salt,digest FROM users WHERE username=?", (username,)
+                "SELECT id,salt,digest FROM users WHERE username=? COLLATE NOCASE",
+                (username,),
             ).fetchone()
-            digest = self.digest(password, row[1] if row else bytes(16))
-            if not row or not secrets.compare_digest(digest, row[2]):
+            if not row:
+                self.digest(password, bytes(16))
                 return None
+            user_id, salt, digest = row
+            if digest.startswith(b"$argon2"):
+                try:
+                    _PASSWORDS.verify(digest, password)
+                except (InvalidHashError, VerificationError):
+                    return None
+                needs_upgrade = _PASSWORDS.check_needs_rehash(digest)
+            else:
+                if not secrets.compare_digest(self.digest(password, salt), digest):
+                    return None
+                needs_upgrade = True
+            if needs_upgrade:
+                db.execute(
+                    "UPDATE users SET salt=?,digest=? WHERE id=? AND digest=?",
+                    (b"", _PASSWORDS.hash(password).encode(), user_id, digest),
+                )
             token = secrets.token_urlsafe(32)
-            db.execute("DELETE FROM sessions WHERE expires<=?", (time.time(),))
+            now = int(time.time())
+            db.execute("DELETE FROM sessions WHERE expires<=?", (now,))
             db.execute(
                 "INSERT INTO sessions VALUES (?,?,?)",
-                (self.key(token), row[0], int(time.time()) + 86400 * 7),
+                (self.key(token), user_id, now + 86400 * 7),
+            )
+            db.execute(
+                "DELETE FROM login_limits WHERE key=?",
+                (self.key("account:" + username.casefold()),),
             )
             return token
 

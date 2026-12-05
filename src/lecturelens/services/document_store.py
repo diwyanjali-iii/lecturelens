@@ -2,11 +2,14 @@ import hashlib
 import sqlite3
 from pathlib import Path
 
+from lecturelens.db.connection import ensure_chunk_headings
 from lecturelens.services.chunker import chunk_pages
 from lecturelens.services.pdf_extractor import extract_pdf_pages
 
 
-def import_pdf(conn: sqlite3.Connection, module_id: int, pdf_path: str | Path, *, ocr: bool = False) -> int:
+def import_pdf(
+    conn: sqlite3.Connection, module_id: int, pdf_path: str | Path, *, ocr: bool = False
+) -> int:
     """Store a PDF under an existing module and return its document ID."""
     path = Path(pdf_path)
     pdf_data = path.read_bytes()
@@ -15,7 +18,9 @@ def import_pdf(conn: sqlite3.Connection, module_id: int, pdf_path: str | Path, *
     return store_pages(conn, module_id, path.name, pdf_data, pages, backfill=ocr)
 
 
-def store_pages(conn, module_id, filename, data, pages, *, backfill=False):
+def store_pages(
+    conn, module_id, filename, data, pages, *, backfill=False, slide_titles=None
+):
     file_hash = hashlib.sha256(data).hexdigest()
     # A savepoint keeps this import atomic even inside a caller's transaction.
     conn.execute("SAVEPOINT lecturelens_import")
@@ -34,27 +39,24 @@ def store_pages(conn, module_id, filename, data, pages, *, backfill=False):
                 "SELECT id FROM documents WHERE module_id = ? AND file_hash = ?",
                 (module_id, file_hash),
             ).fetchone()[0]
-            chunks = []
+            new_pages = []
             if backfill:
                 stored_pages = {
-                    row[0] for row in conn.execute(
+                    row[0]
+                    for row in conn.execute(
                         "SELECT DISTINCT page_number FROM chunks WHERE document_id = ?",
                         (document_id,),
                     )
                 }
-                missing = [(number, text) for number, text in pages if number not in stored_pages]
-                chunks = chunk_pages(missing)
+                new_pages = [
+                    (number, text)
+                    for number, text in pages
+                    if number not in stored_pages
+                ]
         else:
             document_id = inserted[0]
-            chunks = chunk_pages(pages)
-        if chunks:
-            conn.executemany(
-                """
-                INSERT INTO chunks (document_id, page_number, chunk_index, content)
-                VALUES (?, ?, ?, ?)
-                """,
-                ((document_id, c.page_number, c.chunk_index, c.content) for c in chunks),
-            )
+            new_pages = pages
+        insert_passages(conn, document_id, new_pages, slide_titles)
     except BaseException:
         conn.execute("ROLLBACK TO lecturelens_import")
         conn.execute("RELEASE lecturelens_import")
@@ -63,7 +65,33 @@ def store_pages(conn, module_id, filename, data, pages, *, backfill=False):
     return document_id
 
 
-def get_document_passages(conn: sqlite3.Connection, document_id: int) -> list[sqlite3.Row]:
+def insert_passages(conn, document_id, pages, slide_titles=None):
+    chunks = chunk_pages(pages, slides=slide_titles is not None)
+    if not chunks:
+        return
+    ensure_chunk_headings(conn)
+    headings = slide_titles or {}
+    conn.executemany(
+        """
+        INSERT INTO chunks (document_id, page_number, chunk_index, content, heading)
+        VALUES (?, ?, ?, ?, ?)
+        """,
+        (
+            (
+                document_id,
+                chunk.page_number,
+                chunk.chunk_index,
+                chunk.content,
+                headings.get(chunk.page_number, ""),
+            )
+            for chunk in chunks
+        ),
+    )
+
+
+def get_document_passages(
+    conn: sqlite3.Connection, document_id: int
+) -> list[sqlite3.Row]:
     """Read a document's passages with their source citations in reading order."""
     return conn.execute(
         """

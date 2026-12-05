@@ -1,9 +1,20 @@
 import os
+import unicodedata
+from dataclasses import dataclass, field
 from pathlib import Path
 
 import pymupdf
 
 PDF_PAGE_LIMIT = 100
+
+
+def configured_page_limit():
+    raw = os.environ.get("LECTURELENS_PDF_PAGE_LIMIT", str(PDF_PAGE_LIMIT))
+    return (
+        max(1, min(1000, int(raw)))
+        if raw.isascii() and raw.isdigit() and len(raw) <= 4
+        else PDF_PAGE_LIMIT
+    )
 
 
 class PDFPageLimitError(ValueError):
@@ -15,33 +26,78 @@ class PDFPageLimitError(ValueError):
         )
 
 
+class OCRSetupError(ValueError):
+    """A requested OCR model or language file is missing."""
+
+
+@dataclass
+class OCRReport:
+    scanned: list[int] = field(default_factory=list)
+    weak: list[int] = field(default_factory=list)
+    mode: str = "off"
+
+
+def clean_ocr(text):
+    text = unicodedata.normalize("NFKC", text)
+    return "".join(
+        c
+        for c in text
+        if c in "\t\n"
+        or (not unicodedata.category(c).startswith("C") and c != "\ufffd")
+    ).strip()
+
+
 def extract_pdf_pages(
     pdf_path: str | Path | bytes,
     *,
     ocr: bool = False,
     max_pages: int | None = PDF_PAGE_LIMIT,
+    report: OCRReport | None = None,
+    handwritten: bool = False,
 ) -> list[tuple[int, str]]:
     """Return each PDF page's one-based number and text."""
     pages = []
-    if isinstance(pdf_path, bytes):
-        opened = pymupdf.open(stream=pdf_path, filetype="pdf")
-    else:
-        opened = pymupdf.open(pdf_path)
+    opened = (
+        pymupdf.open(stream=pdf_path, filetype="pdf")
+        if isinstance(pdf_path, bytes)
+        else pymupdf.open(pdf_path)
+    )
+    if report is not None:
+        report.mode = "handwriting" if handwritten else "printed" if ocr else "off"
     with opened as document:
         if max_pages is not None and document.page_count > max_pages:
             raise PDFPageLimitError(document.page_count, max_pages)
         for page_number, page in enumerate(document, start=1):
             text = page.get_text().strip()
-            if ocr and not text and page.get_image_info():
-                default_data = Path.home() / ".local/share/lecturelens/tessdata"
-                tessdata = Path(os.environ.get("TESSDATA_PREFIX") or default_data)
-                if not (tessdata / "eng.traineddata").is_file():
-                    raise ValueError(
-                        f"English OCR requires eng.traineddata in {tessdata}"
+            if not text and page.get_image_info():
+                if report is not None:
+                    report.scanned.append(page_number)
+                if handwritten:
+                    from lecturelens.services.handwriting import recognize_page
+
+                    try:
+                        text = clean_ocr(recognize_page(page))
+                    except OSError as exc:
+                        raise OCRSetupError(
+                            "Cache the local handwriting model before using handwriting OCR."
+                        ) from exc
+                elif ocr:
+                    default_data = Path.home() / ".local/share/lecturelens/tessdata"
+                    tessdata = Path(os.environ.get("TESSDATA_PREFIX") or default_data)
+                    if not (tessdata / "eng.traineddata").is_file():
+                        raise OCRSetupError(
+                            f"English OCR requires eng.traineddata in {tessdata}"
+                        )
+                    recognized = page.get_textpage_ocr(
+                        full=True, dpi=200, language="eng", tessdata=str(tessdata)
                     )
-                recognized = page.get_textpage_ocr(
-                    full=True, dpi=200, language="eng", tessdata=str(tessdata)
-                )
-                text = page.get_text(textpage=recognized).strip()
+                    text = clean_ocr(page.get_text(textpage=recognized))
+                if report is not None and (ocr or handwritten):
+                    visible = [c for c in text if not c.isspace()]
+                    if (
+                        len(visible) < 12
+                        or sum(c.isalnum() for c in visible) < len(visible) * 0.55
+                    ):
+                        report.weak.append(page_number)
             pages.append((page_number, text))
     return pages

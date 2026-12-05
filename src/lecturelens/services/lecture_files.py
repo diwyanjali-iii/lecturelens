@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pymupdf
 
-from lecturelens.services.pdf_extractor import extract_pdf_pages
+from lecturelens.services.pdf_extractor import configured_page_limit, extract_pdf_pages
 
 
 class VisibleText(HTMLParser):
@@ -40,12 +40,20 @@ def speech_model():
     )
 
 
-def extract_material(filename, data, ocr):
+def extract_material(
+    filename, data, ocr, *, slide_titles=None, ocr_report=None, handwritten=False
+):
     """Return (unit label, numbered text). Unknown binaries remain downloadable."""
     suffix = Path(filename).suffix.lower()
     stream = BytesIO(data)
     if suffix == ".pdf":
-        return "Page", extract_pdf_pages(data, ocr=ocr)
+        return "Page", extract_pdf_pages(
+            data,
+            ocr=ocr,
+            max_pages=configured_page_limit(),
+            report=ocr_report,
+            handwritten=handwritten,
+        )
     if suffix in {".docx", ".pptx", ".xlsx", ".odt", ".odp", ".ods", ".epub"}:
         with zipfile.ZipFile(stream) as archive:
             if sum(f.file_size for f in archive.infolist()) > 256 * 1024**2:
@@ -79,10 +87,26 @@ def extract_material(filename, data, ocr):
                     for row in shape.table.rows:
                         yield " | ".join(c.text for c in row.cells)
 
-        return "Slide", [
-            (n, "\n".join(shape_text(slide.shapes)))
-            for n, slide in enumerate(Presentation(stream).slides, 1)
-        ]
+        pages = []
+        for number, slide in enumerate(Presentation(stream).slides, 1):
+            text = "\n".join(shape_text(slide.shapes))
+            if slide_titles is not None:
+                title = slide.shapes.title
+                heading = title.text.strip() if title is not None else ""
+                if not heading:
+                    # Some decks use ordinary text boxes instead of title placeholders.
+                    heading = next(
+                        (
+                            line.strip()
+                            for line in text.splitlines()
+                            if 0 < len(line.split()) <= 14
+                            and any(c.isalpha() for c in line)
+                        ),
+                        "",
+                    )
+                slide_titles[number] = " ".join(heading.split())
+            pages.append((number, text))
+        return "Slide", pages
     if suffix == ".xlsx":
         from openpyxl import load_workbook
 
@@ -126,7 +150,13 @@ def extract_material(filename, data, ocr):
                 frame.convert("RGB").save(out, format="PNG")
                 page = pdf.new_page(width=frame.width, height=frame.height)
                 page.insert_image(page.rect, stream=out.getvalue())
-            return "Image", extract_pdf_pages(pdf.tobytes(), ocr=True, max_pages=None)
+            return "Image", extract_pdf_pages(
+                pdf.tobytes(),
+                ocr=True,
+                max_pages=None,
+                report=ocr_report,
+                handwritten=handwritten,
+            )
     if suffix in {
         ".wav",
         ".mp3",
@@ -150,7 +180,9 @@ def extract_material(filename, data, ocr):
             resampler = av.AudioResampler(format="fltp", layout="mono", rate=16000)
             samples = []
             for frame in media.decode(audio=0):
-                samples.extend(out.to_ndarray().ravel() for out in resampler.resample(frame))
+                samples.extend(
+                    out.to_ndarray().ravel() for out in resampler.resample(frame)
+                )
             samples.extend(out.to_ndarray().ravel() for out in resampler.resample(None))
         if not samples:
             return "Segment", []
