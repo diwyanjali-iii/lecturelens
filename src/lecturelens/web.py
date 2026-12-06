@@ -7,6 +7,7 @@ import secrets
 import sqlite3
 from contextlib import asynccontextmanager, closing
 from dataclasses import asdict
+from datetime import date
 from pathlib import Path
 from threading import Event, Thread
 from typing import Annotated
@@ -77,6 +78,16 @@ from lecturelens.services.workspace import (
     stored_searches,
     timestamp_label,
 )
+
+EDUCATION_STATUSES = {
+    "school": "School student",
+    "undergraduate": "Undergraduate student",
+    "postgraduate": "Postgraduate student",
+    "educator": "Educator",
+    "professional": "Working professional",
+    "independent": "Independent learner",
+    "other": "Other",
+}
 
 
 def create_app(database: Path = Path("lectures.db"), *, background_indexing=True):
@@ -228,6 +239,71 @@ def create_app(database: Path = Path("lectures.db"), *, background_indexing=True
             "ll_csrf", secrets.token_urlsafe(32), httponly=True, samesite="strict"
         )
         return response
+
+    def profile_page(request, user, details, *, errors=None, updated=False):
+        with closing(library(user)) as conn:
+            return page(
+                request,
+                conn=conn,
+                template="profile.html",
+                user=user,
+                details=details,
+                today=date.today().isoformat(),
+                education_statuses=EDUCATION_STATUSES,
+                errors=errors or {},
+                updated=updated,
+                status=400 if errors else 200,
+            )
+
+    @app.get("/profile")
+    def view_profile(request: Request, updated: bool = False):
+        user = current(request)
+        if not user:
+            return redirect("/login")
+        details = accounts.profile(user["id"])
+        return profile_page(
+            request, user, dict(details) if details else {}, updated=updated
+        )
+
+    @app.post("/profile")
+    def edit_profile(
+        request: Request,
+        csrf: str = Form(),
+        first_name: str = Form(""),
+        second_name: str = Form(""),
+        birthday: str = Form(""),
+        education_status: str = Form(""),
+    ):
+        user = current(request)
+        if not user:
+            return redirect("/login")
+        check(request, csrf)
+        details = {
+            "first_name": first_name.strip(),
+            "second_name": second_name.strip(),
+            "birthday": birthday,
+            "education_status": education_status,
+        }
+        errors = {}
+        for key, label in (
+            ("first_name", "first name"),
+            ("second_name", "second name"),
+        ):
+            name = details[key]
+            if not 1 <= len(name) <= 80 or not name.isprintable():
+                errors[key] = f"Enter your {label} using up to 80 characters."
+        try:
+            parsed = date.fromisoformat(birthday)
+            if parsed.isoformat() != birthday or parsed > date.today():
+                raise ValueError
+        except ValueError:
+            errors["birthday"] = "Enter a valid birthday on or before today."
+        if education_status not in EDUCATION_STATUSES:
+            errors["education_status"] = "Choose an education or study status."
+        if errors:
+            return profile_page(request, user, details, errors=errors)
+        accounts.save_profile(user["id"], **details)
+        return redirect("/profile", updated="true")
 
     def settings_page(request, conn, user, *, message="", status=200):
         explicit = None

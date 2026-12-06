@@ -27,6 +27,11 @@ class Accounts:
                     id INTEGER PRIMARY KEY, username TEXT NOT NULL UNIQUE COLLATE NOCASE,
                     salt BLOB NOT NULL, digest BLOB NOT NULL, library TEXT NOT NULL UNIQUE
                 );
+                CREATE TABLE IF NOT EXISTS profiles (
+                    user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+                    first_name TEXT NOT NULL, second_name TEXT NOT NULL,
+                    birthday TEXT NOT NULL, education_status TEXT NOT NULL
+                );
                 CREATE TABLE IF NOT EXISTS login_limits (
                     key TEXT PRIMARY KEY, expires INTEGER NOT NULL, count INTEGER NOT NULL
                 );
@@ -124,10 +129,34 @@ class Accounts:
         with closing(sqlite3.connect(self.path)) as db:
             db.row_factory = sqlite3.Row
             return db.execute(
-                """SELECT username,library FROM sessions JOIN users ON users.id=user_id
-                WHERE token=? AND expires>?""",
+                """SELECT u.id, u.username, u.library, p.first_name, p.second_name
+                FROM sessions s JOIN users u ON u.id=s.user_id
+                LEFT JOIN profiles p ON p.user_id=u.id
+                WHERE s.token=? AND s.expires>?""",
                 (self.key(token), time.time()),
             ).fetchone()
+
+    def profile(self, user_id):
+        with closing(sqlite3.connect(self.path)) as db:
+            db.row_factory = sqlite3.Row
+            return db.execute(
+                """SELECT first_name, second_name, birthday, education_status
+                FROM profiles WHERE user_id=?""",
+                (user_id,),
+            ).fetchone()
+
+    def save_profile(
+        self, user_id, *, first_name, second_name, birthday, education_status
+    ):
+        with closing(sqlite3.connect(self.path)) as db, db:
+            db.execute("PRAGMA foreign_keys = ON")
+            db.execute(
+                """INSERT INTO profiles(user_id, first_name, second_name, birthday, education_status)
+                VALUES (?,?,?,?,?) ON CONFLICT(user_id) DO UPDATE SET
+                    first_name=excluded.first_name, second_name=excluded.second_name,
+                    birthday=excluded.birthday, education_status=excluded.education_status""",
+                (user_id, first_name, second_name, birthday, education_status),
+            )
 
     def logout(self, token):
         with closing(sqlite3.connect(self.path)) as db, db:

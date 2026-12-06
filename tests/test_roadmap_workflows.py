@@ -2,6 +2,7 @@ import hashlib
 import re
 import sqlite3
 from contextlib import closing
+from datetime import date, timedelta
 from io import BytesIO
 from zipfile import ZipFile
 
@@ -251,6 +252,63 @@ def test_cited_answer_shows_best_matching_excerpt_when_ollama_is_unavailable(
     assert "Local AI is unavailable." in cited_answer
     assert "“A queue serves the oldest entry first.”" in cited_answer
     assert 'href="#hit-1"' in cited_answer
+
+
+def test_account_menu_and_private_profile(client):
+    assert (
+        client.get("/profile", follow_redirects=False).headers["location"] == "/login"
+    )
+    assert 'id="account-menu"' not in client.get("/login").text
+    signup(client, "learner")
+    landing = client.get("/")
+    assert 'aria-label="Module navigation"' in landing.text
+    menu = landing.text.split('<details id="account-menu"', 1)[1].split(
+        "</details>", 1
+    )[0]
+    assert 'href="/profile"' in menu
+    assert 'href="/settings"' in menu
+    assert 'action="/logout"' in menu
+
+    details = {
+        "first_name": "  Amaya  ",
+        "second_name": "Jayasinghe",
+        "birthday": "2004-02-29",
+        "education_status": "undergraduate",
+    }
+    assert client.post("/profile", data={**details, "csrf": "wrong"}).status_code == 403
+    assert post(client, "/profile").status_code == 400
+    saved = post(client, "/profile", **details)
+    assert saved.url.path == "/profile"
+    assert "Profile saved." in saved.text
+    assert 'value="Amaya"' in saved.text
+    assert 'value="Jayasinghe"' in saved.text
+    assert 'value="2004-02-29"' in saved.text
+    assert 'value="undergraduate" selected' in saved.text
+
+    revised = post(client, "/profile", **{**details, "second_name": "Silva"})
+    assert 'value="Silva"' in revised.text
+    assert ">AS</span>" in client.get("/").text
+    invalid = post(
+        client,
+        "/profile",
+        **{
+            **details,
+            "first_name": "Changed",
+            "birthday": (date.today() + timedelta(days=1)).isoformat(),
+            "education_status": "unknown",
+        },
+    )
+    assert invalid.status_code == 400
+    assert 'value="Changed"' in invalid.text
+    assert 'aria-describedby="birthday-error"' in invalid.text
+    assert 'aria-describedby="education-status-error"' in invalid.text
+    assert 'value="Amaya"' in client.get("/profile").text
+    assert "2004-02-29" not in client.get("/settings").text
+
+    post(client, "/logout")
+    signup(client, "another-learner")
+    assert "Amaya" not in client.get("/profile").text
+    assert "2004-02-29" not in client.get("/profile").text
 
 
 def test_old_password_is_upgraded_and_repeated_logins_get_rate_limited(

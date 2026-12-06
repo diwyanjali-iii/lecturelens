@@ -51,20 +51,7 @@
           <span class="dark:hidden">{{ icon('moon') }}</span>
           <span class="hidden dark:block">{{ icon('sun') }}</span>
         </button>
-        {% if user %}
-          <a href="/settings" aria-label="Settings" title="Settings"
-             class="inline-flex h-9 items-center gap-2 rounded-lg px-2 text-sm text-slate-700 hover:bg-slate-100 dark:text-zinc-300 dark:hover:bg-zinc-800">
-            {{ icon('settings') }} <span class="hidden sm:inline">Settings</span>
-          </a>
-          <form method="post" action="/logout">
-            <input type="hidden" name="csrf" value="{{ csrf }}">
-            <button aria-label="Sign out" title="Sign out" class="flex h-9 items-center gap-2 rounded-lg px-2 text-sm text-slate-600 hover:bg-slate-100 dark:text-zinc-300 dark:hover:bg-zinc-800">
-              {{ icon('logout') }} <span class="hidden sm:inline">Sign out</span>
-            </button>
-          </form>
-          <span class="grid size-8 place-items-center rounded-full bg-indigo-100 text-sm font-semibold text-indigo-700 dark:bg-indigo-500/20 dark:text-indigo-200"
-                role="img" aria-label="Signed in as {{ user.username }}" title="{{ user.username }}">{{ user.username[:1]|upper }}</span>
-        {% endif %}
+        {% if user %}{% include "account_menu.html" %}{% endif %}
       </div>
     </header>
     {% if user %}
@@ -90,6 +77,20 @@
         localStorage.setItem(themeKey, isDark ? "dark" : "light");
         labelTheme();
       });
+
+      const accountMenu = document.getElementById("account-menu");
+      if (accountMenu) {
+        document.addEventListener("click", event => {
+          if (!accountMenu.contains(event.target)) accountMenu.open = false;
+        });
+        accountMenu.addEventListener("keydown", event => {
+          if (event.key === "Escape" && accountMenu.open) {
+            event.preventDefault();
+            accountMenu.open = false;
+            accountMenu.querySelector("summary").focus();
+          }
+        });
+      }
 
       {% if refreshable %}
       // Reload this GET page in place when a local template edit is saved.

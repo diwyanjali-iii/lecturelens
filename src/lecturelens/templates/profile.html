@@ -1,0 +1,59 @@
+{% extends "base.html" %}
+{% from "ui.html" import field, label, primary %}
+{% block title %}Profile{% endblock %}
+{% block content %}
+<main class="mx-auto w-full min-w-0 max-w-2xl space-y-6 p-6">
+  <header>
+    <h1 class="text-3xl font-semibold tracking-tight">Profile</h1>
+    <p class="mt-2 text-sm text-slate-600 dark:text-zinc-400">Your profile is stored on this device.</p>
+  </header>
+  {% if updated %}
+    <p role="status" class="rounded-xl border border-indigo-200 bg-indigo-50 p-3 text-sm text-indigo-900 dark:border-indigo-900 dark:bg-indigo-950 dark:text-indigo-200">Profile saved.</p>
+  {% endif %}
+  {% if errors %}
+    <p role="alert" class="rounded-xl border border-rose-200 bg-rose-50 p-3 text-sm text-rose-800 dark:border-rose-900 dark:bg-rose-950 dark:text-rose-200">Check the highlighted fields and save again.</p>
+  {% endif %}
+  <section aria-labelledby="profile-details" class="space-y-4 rounded-2xl border border-slate-200 bg-white p-5 dark:border-zinc-800 dark:bg-zinc-900">
+    <h2 id="profile-details" class="text-lg font-semibold">Profile details</h2>
+    <dl class="border-b border-slate-200 pb-4 dark:border-zinc-800">
+      <dt class="{{ label }}">Username</dt>
+      <dd class="break-words text-sm">{{ user.username }}</dd>
+    </dl>
+    <form action="/profile" method="post" class="space-y-4">
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      <p class="text-sm text-slate-600 dark:text-zinc-400">All fields are required.</p>
+      {% set error_class = "mt-1.5 text-sm text-rose-800 dark:text-rose-200" %}
+      <div class="grid gap-4 sm:grid-cols-2">
+        {% for name, caption, autocomplete in [('first_name', 'First name', 'given-name'), ('second_name', 'Second name', 'family-name')] %}
+          <div class="min-w-0">
+            <label class="{{ label }}" for="{{ name }}">{{ caption }}</label>
+            <input class="{{ field }}" id="{{ name }}" name="{{ name }}" value="{{ details.get(name, '') }}"
+                   autocomplete="{{ autocomplete }}" maxlength="80" required
+                   {% if name in errors %}aria-invalid="true" aria-describedby="{{ name }}-error"{% endif %}>
+            {% if name in errors %}<p id="{{ name }}-error" class="{{ error_class }}">{{ errors[name] }}</p>{% endif %}
+          </div>
+        {% endfor %}
+        <div class="min-w-0">
+          <label class="{{ label }}" for="birthday">Birthday</label>
+          <input class="{{ field }}" type="date" id="birthday" name="birthday" value="{{ details.get('birthday', '') }}"
+                 autocomplete="bday" max="{{ today }}" required
+                 {% if 'birthday' in errors %}aria-invalid="true" aria-describedby="birthday-error"{% endif %}>
+          {% if 'birthday' in errors %}<p id="birthday-error" class="{{ error_class }}">{{ errors.birthday }}</p>{% endif %}
+        </div>
+        <div class="min-w-0">
+          <label class="{{ label }}" for="education-status">Education or study status</label>
+          <select class="{{ field }}" id="education-status" name="education_status" required
+                  {% if 'education_status' in errors %}aria-invalid="true" aria-describedby="education-status-error"{% endif %}>
+            <option value="" disabled {% if details.get('education_status') not in education_statuses %}selected{% endif %}>Choose a status</option>
+            {% for value, caption in education_statuses.items() %}
+              <option value="{{ value }}" {% if details.get('education_status') == value %}selected{% endif %}>{{ caption }}</option>
+            {% endfor %}
+          </select>
+          {% if 'education_status' in errors %}<p id="education-status-error" class="{{ error_class }}">{{ errors.education_status }}</p>{% endif %}
+        </div>
+      </div>
+      <button type="submit" class="{{ primary }}">Save profile</button>
+    </form>
+  </section>
+</main>
+{% endblock %}
