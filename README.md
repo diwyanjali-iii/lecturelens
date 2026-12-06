@@ -82,7 +82,7 @@ PDF imports support up to 100 pages per file. LectureLens also extracts text fro
 
 ## Answers, importing, and backups
 
-- **Build cited answer** selects short excerpts from search results using local Ollama. The app checks every excerpt against its cited passage and marks omitted unverified claims. Install [Ollama](https://ollama.com/download), start it with `OLLAMA_NO_CLOUD=1 ollama serve`, and run `ollama pull qwen2.5:0.5b` once. The app connects to the service on this computer.
+- **Build cited answer** selects short excerpts from search results using local Ollama. The app checks every excerpt against its cited passage and marks omitted unverified claims. Install [Ollama](https://ollama.com/download), start it with `OLLAMA_NO_CLOUD=1 ollama serve`, and run `ollama pull qwen2.5:0.5b` once. The app connects to the service on this computer. If Ollama is unavailable, the answer panel shows a clearly labeled excerpt and citation from the best search match.
 - **Upload lectures** reads the source files and queues embeddings in the background. Progress appears on the lecture cards. **Replace or run OCR** can re-index a lecture from a replacement file or run OCR on its existing scan, preserving the lecture title.
 - Image-only PDF pages are flagged. Printed OCR can flag pages with little usable text. To try handwriting OCR on horizontal, single-column notes, cache the model once:
 
@@ -111,6 +111,14 @@ Use paths relative to the manifest. CSV cases are also accepted with `--cases qu
   "cases": [{"module": "DSA", "file": "queues.pdf", "position": 3, "question": "How does a FIFO queue remove items?"}]
 }
 ```
+
+## Study workspace
+
+- Open **Filters** below the question box to narrow search by lecture, file type, or upload date. **Save search** keeps the question, module, and filters together.
+- Use **Bookmark or note** on a PDF page or PowerPoint slide. Open **My study space** to revisit your notes, bookmarks, saved searches, and 30 most recent distinct searches. Clearing history keeps saved searches.
+- **View source**, **Open page**, and **Open slide** highlight matching text when the preview can locate it. **Related slides** finds similar slides and PDF pages in the same module. **Copy citation** copies the lecture and source location.
+- Choose **Play from** on a transcription result to open the recording at its cited time. Older recordings use their original minute-and-second markers. Playback also depends on the browser's support for the recording's media format.
+- Library backups include notes, bookmarks, saved searches, and recording timestamps. Recent search history stays in the account.
 
 ## Working in PyCharm
 
