@@ -1,0 +1,125 @@
+<script>
+  (() => {
+    const viewer = document.getElementById("citation-page");
+    if (viewer) {
+      const image = document.getElementById("citation-page-image");
+      const status = document.getElementById("citation-page-status");
+      const slide = document.getElementById("citation-slide-text");
+      const players = [document.getElementById("citation-audio"), document.getElementById("citation-video")];
+      const download = document.getElementById("citation-download");
+      let pending;
+      let imageUrl;
+
+      function clearPreview() {
+        pending?.abort();
+        image.hidden = true;
+        image.removeAttribute("src");
+        if (imageUrl) URL.revokeObjectURL(imageUrl);
+        imageUrl = undefined;
+        slide.hidden = true;
+        download.hidden = true;
+        for (const player of players) {
+          if (player.hasAttribute("src")) {
+            player.pause();
+            player.removeAttribute("src");
+            player.load();
+          }
+          player.hidden = true;
+        }
+      }
+
+      viewer.addEventListener("close", () => {
+        if (!viewer.open) clearPreview();
+      });
+      document.querySelectorAll("[data-citation-url], [data-media-url]").forEach(button => {
+        button.addEventListener("click", async () => {
+          clearPreview();
+          pending = new AbortController();
+          const {signal} = pending;
+          const data = button.dataset;
+          document.getElementById("citation-page-title").textContent = data.citationTitle;
+          document.getElementById("citation-page-file").textContent = data.citationFile;
+          viewer.showModal();
+          status.textContent = "Loading source…";
+          if (data.mediaUrl) {
+            const player = players[data.mediaVideo === "true" ? 1 : 0];
+            download.href = data.mediaDownload;
+            download.hidden = false;
+            player.hidden = false;
+            player.addEventListener("loadedmetadata", () => {
+              const start = Number(data.mediaStart);
+              if (Number.isFinite(player.duration) && start < player.duration) player.currentTime = start;
+              status.textContent = "";
+            }, {once: true, signal});
+            player.addEventListener("error", () => {
+              status.textContent = "This recording format could not be played in your browser.";
+            }, {once: true, signal});
+            player.src = data.mediaUrl + "#t=" + data.mediaStart;
+            return;
+          }
+          try {
+            const url = new URL(data.citationUrl, window.location.origin);
+            if (data.match) {
+              url.searchParams.set("match", data.match);
+              url.searchParams.set("q", data.highlightQuery);
+            }
+            const response = await fetch(url, {signal});
+            if (!response.ok) throw new Error("Source unavailable");
+            if (response.headers.get("content-type") === "image/png") {
+              const blob = await response.blob();
+              if (signal.aborted) return;
+              imageUrl = URL.createObjectURL(blob);
+              image.alt = data.citationTitle;
+              image.src = imageUrl;
+              await image.decode();
+              if (signal.aborted) return;
+              image.hidden = false;
+              status.textContent = "";
+            } else {
+              const {text} = await response.json();
+              if (signal.aborted) return;
+              slide.querySelector("p").textContent = text.trim() || "This slide has no extractable text.";
+              slide.hidden = false;
+              status.textContent = "Showing extracted text because a visual preview is unavailable.";
+            }
+          } catch {
+            if (!signal.aborted) status.textContent = "This source could not be loaded.";
+          }
+        });
+      });
+      viewer.querySelector("[data-close-dialog]").addEventListener("click", () => viewer.close());
+    }
+
+    const note = document.getElementById("study-note");
+    if (note) {
+      const form = note.querySelector("form");
+      document.querySelectorAll("[data-note-document]").forEach(button => {
+        button.addEventListener("click", () => {
+          const data = button.dataset;
+          form.elements.document_id.value = data.noteDocument;
+          form.elements.position.value = data.notePosition;
+          form.elements.source_hash.value = data.noteSource;
+          form.elements.note.value = data.noteText;
+          form.elements.bookmarked.checked = data.noteBookmarked === "true";
+          document.getElementById("study-note-source").textContent = data.noteTitle;
+          note.showModal();
+        });
+      });
+      note.querySelectorAll("[data-close-dialog]").forEach(button => {
+        button.addEventListener("click", () => note.close());
+      });
+    }
+
+    document.querySelectorAll("[data-copy-citation]").forEach(button => {
+      button.addEventListener("click", async () => {
+        const status = button.closest("article").querySelector("[data-copy-status]");
+        try {
+          await navigator.clipboard.writeText(button.dataset.copyCitation);
+          status.textContent = "Citation copied.";
+        } catch {
+          status.textContent = button.dataset.copyCitation;
+        }
+      });
+    });
+  })();
+</script>

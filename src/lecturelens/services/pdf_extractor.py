@@ -47,6 +47,16 @@ def clean_ocr(text):
     ).strip()
 
 
+def printed_textpage(page):
+    default_data = Path.home() / ".local/share/lecturelens/tessdata"
+    tessdata = Path(os.environ.get("TESSDATA_PREFIX") or default_data)
+    if not (tessdata / "eng.traineddata").is_file():
+        raise OCRSetupError(f"English OCR requires eng.traineddata in {tessdata}")
+    return page.get_textpage_ocr(
+        full=True, dpi=200, language="eng", tessdata=str(tessdata)
+    )
+
+
 def extract_pdf_pages(
     pdf_path: str | Path | bytes,
     *,
@@ -82,15 +92,7 @@ def extract_pdf_pages(
                             "Cache the local handwriting model before using handwriting OCR."
                         ) from exc
                 elif ocr:
-                    default_data = Path.home() / ".local/share/lecturelens/tessdata"
-                    tessdata = Path(os.environ.get("TESSDATA_PREFIX") or default_data)
-                    if not (tessdata / "eng.traineddata").is_file():
-                        raise OCRSetupError(
-                            f"English OCR requires eng.traineddata in {tessdata}"
-                        )
-                    recognized = page.get_textpage_ocr(
-                        full=True, dpi=200, language="eng", tessdata=str(tessdata)
-                    )
+                    recognized = printed_textpage(page)
                     text = clean_ocr(page.get_text(textpage=recognized))
                 if report is not None and (ocr or handwritten):
                     visible = [c for c in text if not c.isspace()]

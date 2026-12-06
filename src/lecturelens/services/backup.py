@@ -4,12 +4,19 @@ import hashlib
 import json
 from pathlib import PurePosixPath
 from tempfile import SpooledTemporaryFile
+from typing import Literal
+from urllib.parse import parse_qsl
 from zipfile import BadZipFile, ZipFile
 
 from pydantic import BaseModel, Field
 
 from lecturelens.db.connection import ensure_chunk_headings
 from lecturelens.services.index_queue import enqueue
+from lecturelens.services.workspace import (
+    LectureFilters,
+    init_workspace,
+    search_parameters,
+)
 
 MAX_MATERIAL_BYTES = 128 * 1024**2
 MAX_ARCHIVE_BYTES = 1024**3
@@ -23,6 +30,28 @@ class Passage(BaseModel):
     heading: str = Field(default="", max_length=1024)
 
 
+class Note(BaseModel):
+    source_hash: str = Field(pattern=r"^[a-f0-9]{64}$")
+    position: int = Field(ge=1, le=2**63 - 1)
+    unit: Literal["Page", "Slide"]
+    note: str = Field(max_length=4000)
+    bookmarked: bool
+
+
+class Timestamp(BaseModel):
+    position: int = Field(ge=1)
+    seconds: float = Field(ge=0, allow_inf_nan=False)
+
+
+class SavedSearch(BaseModel):
+    question: str = Field(min_length=1, max_length=1000)
+    module: str = Field(default="", max_length=1000)
+    lecture_entry: str = Field(default="", pattern=r"^(materials/[1-9][0-9]*)?$")
+    file_type: str = Field(default="", max_length=20)
+    uploaded_from: str = Field(default="", max_length=10)
+    uploaded_through: str = Field(default="", max_length=10)
+
+
 class Material(BaseModel):
     filename: str = Field(min_length=1, max_length=255)
     title: str = Field(min_length=1, max_length=10_000)
@@ -34,6 +63,11 @@ class Material(BaseModel):
     scanned: int = Field(default=0, ge=0)
     weak: int = Field(default=0, ge=0)
     mode: str = "off"
+    uploaded_at: str | None = Field(
+        default=None, pattern=r"^[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2}$"
+    )
+    notes: list[Note] = Field(default_factory=list)
+    timestamps: list[Timestamp] = Field(default_factory=list)
 
 
 class Module(BaseModel):
@@ -45,9 +79,11 @@ class Module(BaseModel):
 class LibraryBackup(BaseModel):
     version: int
     modules: list[Module]
+    saved_searches: list[SavedSearch] = Field(default_factory=list)
 
 
 def export_library(conn):
+    init_workspace(conn)
     spool = SpooledTemporaryFile(max_size=8 * 1024**2, mode="w+b")  # noqa: SIM115 -- the response owns the stream
     try:
         with conn, ZipFile(spool, "w") as archive:
@@ -57,6 +93,7 @@ def export_library(conn):
             )
             heading = "heading" if has_heading else "'' AS heading"
             manifest = {"version": 1, "modules": []}
+            document_entries = {}
             size = 0
             for module in conn.execute(
                 "SELECT id, code, name FROM modules ORDER BY id"
@@ -65,7 +102,7 @@ def export_library(conn):
                 manifest["modules"].append(item)
                 for row in conn.execute(
                     """
-                    SELECT d.id, d.filename,d.file_hash,d.page_count,
+                    SELECT d.id, d.filename,d.file_hash,d.page_count,d.uploaded_at,
                            m.title,m.unit,m.original,i.scanned,i.weak,i.mode
                     FROM documents d JOIN materials m ON m.document_id=d.id
                     LEFT JOIN ingestion_info i ON i.document_id=d.id
@@ -80,6 +117,7 @@ def export_library(conn):
                         )
                     name = f"materials/{row['id']}"
                     archive.writestr(name, row["original"])
+                    document_entries[str(row["id"])] = name
                     material = {
                         k: row[k]
                         for k in (
@@ -88,6 +126,7 @@ def export_library(conn):
                             "unit",
                             "page_count",
                             "file_hash",
+                            "uploaded_at",
                         )
                     }
                     material.update(
@@ -95,6 +134,21 @@ def export_library(conn):
                         scanned=row["scanned"] or 0,
                         weak=row["weak"] or 0,
                         mode=row["mode"] or "off",
+                        notes=[
+                            dict(note)
+                            for note in conn.execute(
+                                """SELECT source_hash, position, unit, note, bookmarked
+                                   FROM study_notes WHERE document_id=?""",
+                                (row["id"],),
+                            )
+                        ],
+                        timestamps=[
+                            dict(timestamp)
+                            for timestamp in conn.execute(
+                                "SELECT position, seconds FROM media_timestamps WHERE document_id=?",
+                                (row["id"],),
+                            )
+                        ],
                         passages=[
                             dict(chunk)
                             for chunk in conn.execute(
@@ -105,6 +159,16 @@ def export_library(conn):
                         ],
                     )
                     item["materials"].append(material)
+            manifest["saved_searches"] = []
+            for row in conn.execute(
+                "SELECT parameters FROM study_searches WHERE saved_at IS NOT NULL ORDER BY saved_at, id"
+            ):
+                params = dict(parse_qsl(row["parameters"], keep_blank_values=True))
+                lecture = params.pop("lecture", "")
+                if lecture and lecture not in document_entries:
+                    continue
+                params["lecture_entry"] = document_entries.get(lecture, "")
+                manifest["saved_searches"].append(params)
             payload = json.dumps(manifest, ensure_ascii=False).encode()
             if len(payload) > MAX_MANIFEST_BYTES:
                 raise ValueError("This library is too large for a single backup.")
@@ -118,6 +182,7 @@ def export_library(conn):
 
 def import_library(conn, file):
     """Merge into the signed-in library atomically and queue new passages."""
+    init_workspace(conn)
     file.seek(0, 2)
     size = file.tell()
     file.seek(0)
@@ -147,6 +212,7 @@ def import_library(conn, file):
                 raise ValueError("The backup does not match its manifest.")
 
             added = 0
+            document_ids = {}
             with conn:
                 conn.execute("BEGIN IMMEDIATE")
                 ensure_chunk_headings(conn)
@@ -163,9 +229,26 @@ def import_library(conn, file):
                             raise ValueError(
                                 "A backup file exceeds the lecture size limit."
                             )
-                        added += _restore_material(
+                        doc_id, inserted = _restore_material(
                             conn, module_id, item, archive.read(item.entry)
                         )
+                        document_ids[item.entry] = doc_id
+                        added += inserted
+                for saved in backup.saved_searches:
+                    fields = saved.model_dump()
+                    entry = fields.pop("lecture_entry")
+                    if entry:
+                        fields["lecture"] = str(document_ids[entry])
+                    filters = LectureFilters.read(fields)
+                    parameters = search_parameters(
+                        saved.question, saved.module, filters
+                    )
+                    conn.execute(
+                        """INSERT INTO study_searches(parameters, question, saved_at)
+                           VALUES (?, ?, CURRENT_TIMESTAMP) ON CONFLICT(parameters)
+                           DO UPDATE SET saved_at=coalesce(study_searches.saved_at, excluded.saved_at)""",
+                        (parameters, saved.question),
+                    )
             return added, len(materials) - added
     except (BadZipFile, KeyError, RuntimeError, NotImplementedError) as exc:
         raise ValueError("Choose a valid LectureLens backup.") from exc
@@ -183,6 +266,15 @@ def _restore_material(conn, module_id, item, data):
         or hashlib.sha256(data).hexdigest() != item.file_hash
         or item.weak > item.scanned
         or any(p.page_number > item.page_count for p in item.passages)
+        or any(
+            t.position > item.page_count or item.unit != "Segment"
+            for t in item.timestamps
+        )
+        or any(
+            n.source_hash == item.file_hash
+            and (n.position > item.page_count or n.unit != item.unit)
+            for n in item.notes
+        )
     ):
         raise ValueError("The backup contains invalid lecture data.")
     if len({(p.page_number, p.chunk_index) for p in item.passages}) != len(
@@ -190,28 +282,46 @@ def _restore_material(conn, module_id, item, data):
     ):
         raise ValueError("The backup contains duplicate passage positions.")
     row = conn.execute(
-        """INSERT INTO documents(module_id,filename,file_hash,page_count) VALUES (?,?,?,?)
+        """INSERT INTO documents(module_id,filename,file_hash,page_count,uploaded_at)
+           VALUES (?,?,?,?,coalesce(?,CURRENT_TIMESTAMP))
            ON CONFLICT(module_id,file_hash) DO NOTHING RETURNING id""",
-        (module_id, item.filename, item.file_hash, item.page_count),
+        (module_id, item.filename, item.file_hash, item.page_count, item.uploaded_at),
     ).fetchone()
     if row is None:
-        return 0
-    doc_id = row[0]
-    conn.execute(
-        "INSERT INTO materials(document_id,title,unit,original) VALUES (?,?,?,?)",
-        (doc_id, item.title, item.unit, data),
-    )
-    conn.execute(
-        "INSERT INTO ingestion_info VALUES (?,?,?,?)",
-        (doc_id, item.scanned, item.weak, item.mode),
-    )
+        doc_id = conn.execute(
+            "SELECT id FROM documents WHERE module_id=? AND file_hash=?",
+            (module_id, item.file_hash),
+        ).fetchone()[0]
+    else:
+        doc_id = row[0]
+        conn.execute(
+            "INSERT INTO materials(document_id,title,unit,original) VALUES (?,?,?,?)",
+            (doc_id, item.title, item.unit, data),
+        )
+        conn.execute(
+            "INSERT INTO ingestion_info VALUES (?,?,?,?)",
+            (doc_id, item.scanned, item.weak, item.mode),
+        )
+        conn.executemany(
+            "INSERT INTO chunks(document_id,page_number,chunk_index,content,heading) VALUES (?,?,?,?,?)",
+            [
+                (doc_id, p.page_number, p.chunk_index, p.content, p.heading)
+                for p in item.passages
+            ],
+        )
+        if item.passages:
+            enqueue(conn, doc_id)
     conn.executemany(
-        "INSERT INTO chunks(document_id,page_number,chunk_index,content,heading) VALUES (?,?,?,?,?)",
+        """INSERT INTO study_notes(document_id,source_hash,position,unit,note,bookmarked)
+           VALUES (?,?,?,?,?,?) ON CONFLICT(document_id,source_hash,position) DO NOTHING""",
         [
-            (doc_id, p.page_number, p.chunk_index, p.content, p.heading)
-            for p in item.passages
+            (doc_id, n.source_hash, n.position, n.unit, n.note, n.bookmarked)
+            for n in item.notes
         ],
     )
-    if item.passages:
-        enqueue(conn, doc_id)
-    return 1
+    conn.executemany(
+        """INSERT INTO media_timestamps(document_id,position,seconds)
+           VALUES (?,?,?) ON CONFLICT(document_id,position) DO NOTHING""",
+        [(doc_id, t.position, t.seconds) for t in item.timestamps],
+    )
+    return doc_id, row is not None

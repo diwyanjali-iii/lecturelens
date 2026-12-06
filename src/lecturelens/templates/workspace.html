@@ -1,0 +1,72 @@
+{% extends "base.html" %}
+{% from "ui.html" import icon, secondary %}
+{% from "source_controls.html" import open_source, note_button, viewers %}
+{% block title %}My study space{% endblock %}
+{% block content %}
+<main class="mx-auto w-full min-w-0 max-w-5xl space-y-6 px-4 py-7 sm:px-8">
+  <header class="space-y-2">
+    <h1 class="text-3xl font-semibold tracking-tight">My study space</h1>
+    {% if updated in ['note', 'search', 'history'] %}
+      <p class="text-sm text-slate-700 dark:text-zinc-300" role="status">{{ {'note': 'Study entry updated.', 'search': 'Search saved.', 'history': 'Search history cleared.'}[updated] }}</p>
+    {% endif %}
+  </header>
+  <section aria-labelledby="study-notes" class="space-y-3">
+    <h2 id="study-notes" class="text-lg font-semibold">Bookmarks and notes</h2>
+    {% for item in notes %}
+      <article class="rounded-2xl border border-slate-200 bg-white p-4 dark:border-zinc-800 dark:bg-zinc-900">
+        <div class="flex flex-wrap items-start justify-between gap-3">
+          <div class="min-w-0">
+            <h3 class="break-words font-semibold">{{ item.title }} · {{ item.unit }} {{ item.position }}</h3>
+            <p class="mt-1 text-sm text-slate-600 dark:text-zinc-400">{{ item.module_name }}{% if item.bookmarked %} · Bookmarked{% endif %}{% if item.source_hash != item.file_hash %} · Source replaced{% endif %}</p>
+          </div>
+          <div class="flex flex-wrap gap-2">
+            {% if item.source_hash == item.file_hash %}{{ open_source(item, item.position) }}{% endif %}
+            {{ note_button(item, item.position, item, item.source_hash) }}
+          </div>
+        </div>
+        {% if item.note %}<p class="mt-3 whitespace-pre-wrap break-words text-sm leading-7">{{ item.note }}</p>{% endif %}
+      </article>
+    {% else %}
+      <p class="text-sm text-slate-600 dark:text-zinc-400">Open a search result to bookmark a source or add a note.</p>
+    {% endfor %}
+  </section>
+  <div class="grid gap-6 md:grid-cols-2">
+    {% for heading, entries in [('Saved searches', saved_searches), ('Recent searches', recent_searches)] %}
+      <section aria-labelledby="searches-{{ loop.index }}" class="min-w-0 space-y-3 rounded-2xl border border-slate-200 bg-white p-4 dark:border-zinc-800 dark:bg-zinc-900">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <h2 class="text-lg font-semibold" id="searches-{{ loop.index }}">{{ heading }}</h2>
+          {% if loop.index == 2 and entries %}
+            <form method="post" action="/study/history/clear">
+              <input type="hidden" name="csrf" value="{{ csrf }}">
+              <button class="{{ secondary }}">Clear history</button>
+            </form>
+          {% endif %}
+        </div>
+        {% set is_saved = loop.index == 1 %}
+        <ul class="space-y-3">
+          {% for entry in entries %}
+            <li class="flex items-start justify-between gap-3 border-t border-slate-200 pt-3 dark:border-zinc-800">
+              <div class="min-w-0">
+                <a href="/search?{{ entry.parameters }}" class="break-words text-sm font-medium text-indigo-700 hover:underline dark:text-indigo-300">{{ entry.question }}</a>
+                <p class="mt-1 text-xs text-slate-500 dark:text-zinc-400">{{ entry.recorded_at[:10] }}</p>
+              </div>
+              {% if is_saved %}
+                <form method="post" action="/study/searches/{{ entry.id }}/remove">
+                  <input type="hidden" name="csrf" value="{{ csrf }}">
+                  <button class="{{ secondary }}" aria-label="Remove saved search: {{ entry.question }}">{{ icon('trash') }} Remove</button>
+                </form>
+              {% endif %}
+            </li>
+          {% else %}
+            <li class="text-sm text-slate-600 dark:text-zinc-400">No {{ 'saved' if is_saved else 'recent' }} searches yet.</li>
+          {% endfor %}
+        </ul>
+      </section>
+    {% endfor %}
+  </div>
+</main>
+{% endblock %}
+{% block dialogs %}
+{{ viewers(csrf, true) }}
+{% endblock %}
+{% block scripts %}{% include "source_preview_script.html" %}{% endblock %}

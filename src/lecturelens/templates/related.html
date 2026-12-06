@@ -1,0 +1,21 @@
+{% extends "base.html" %}
+{% from "source_controls.html" import open_source, viewers %}
+{% block title %}Related slides and pages{% endblock %}
+{% block content %}
+<main class="mx-auto w-full min-w-0 max-w-5xl space-y-4 px-4 py-7 sm:px-8">
+  <h1 class="text-3xl font-semibold tracking-tight">Related slides and pages</h1>
+  <p class="break-words text-sm text-slate-600 dark:text-zinc-400">Similar sources in the same module as {{ anchor.title or anchor.filename }}.</p>
+  {% for item in suggestions %}
+    <article class="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200 bg-white p-4 dark:border-zinc-800 dark:bg-zinc-900">
+      <h2 class="min-w-0 break-words font-semibold">{{ item.title }} · {{ item.unit }} {{ item.page_number }}</h2>
+      {{ open_source(item, item.page_number) }}
+    </article>
+  {% else %}
+    <p class="text-sm text-slate-600 dark:text-zinc-400">There are no other searchable slides or PDF pages in this module.</p>
+  {% endfor %}
+</main>
+{% endblock %}
+{% block dialogs %}
+{{ viewers(csrf) }}
+{% endblock %}
+{% block scripts %}{% include "source_preview_script.html" %}{% endblock %}

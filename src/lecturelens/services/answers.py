@@ -4,6 +4,7 @@ import json
 import os
 import re
 from dataclasses import dataclass
+from textwrap import shorten
 from urllib.error import HTTPError, URLError
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 
@@ -44,6 +45,13 @@ class _NoRedirect(HTTPRedirectHandler):
 class Answer:
     claims: tuple[tuple[int, str], ...]
     rejected: int
+    source_excerpt: bool = False
+
+
+def excerpt_from_best_match(passages) -> Answer:
+    """Quote the top search result when the local answer model is unavailable."""
+    excerpt = shorten(passages[0]["content"], width=600, placeholder="")
+    return Answer(((1, excerpt),) if excerpt else (), 0, source_excerpt=True)
 
 
 def verify_claims(proposal, passages) -> Answer:

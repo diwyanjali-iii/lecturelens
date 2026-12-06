@@ -1,5 +1,6 @@
 """Turn lecture materials into numbered passages, retaining source-specific locations."""
 
+import math
 import re
 import zipfile
 from functools import lru_cache
@@ -10,6 +11,7 @@ from pathlib import Path
 import pymupdf
 
 from lecturelens.services.pdf_extractor import configured_page_limit, extract_pdf_pages
+from lecturelens.services.workspace import MEDIA_TYPES
 
 
 class VisibleText(HTMLParser):
@@ -41,7 +43,14 @@ def speech_model():
 
 
 def extract_material(
-    filename, data, ocr, *, slide_titles=None, ocr_report=None, handwritten=False
+    filename,
+    data,
+    ocr,
+    *,
+    slide_titles=None,
+    ocr_report=None,
+    handwritten=False,
+    timestamps=None,
 ):
     """Return (unit label, numbered text). Unknown binaries remain downloadable."""
     suffix = Path(filename).suffix.lower()
@@ -157,19 +166,7 @@ def extract_material(
                 report=ocr_report,
                 handwritten=handwritten,
             )
-    if suffix in {
-        ".wav",
-        ".mp3",
-        ".mp4",
-        ".m4a",
-        ".m4v",
-        ".mov",
-        ".webm",
-        ".ogg",
-        ".flac",
-        ".mkv",
-        ".aac",
-    }:
+    if suffix in MEDIA_TYPES:
         import av
         import numpy as np
 
@@ -187,10 +184,14 @@ def extract_material(
         if not samples:
             return "Segment", []
         segments, _ = speech_model().transcribe(np.concatenate(samples), beam_size=1)
-        return "Segment", [
-            (n, f"[{int(s.start) // 60}:{int(s.start) % 60:02d}] {s.text.strip()}")
-            for n, s in enumerate(segments, 1)
-        ]
+        pages = []
+        for number, segment in enumerate(segments, 1):
+            start = max(0.0, segment.start) if math.isfinite(segment.start) else 0.0
+            if timestamps is not None:
+                timestamps[number] = start
+            minutes, seconds = divmod(int(start), 60)
+            pages.append((number, f"[{minutes}:{seconds:02}] {segment.text.strip()}"))
+        return "Segment", pages
     try:
         encoding = (
             "utf-16" if data.startswith((b"\xff\xfe", b"\xfe\xff")) else "utf-8-sig"

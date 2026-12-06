@@ -14,6 +14,7 @@ from sqlite_vec import serialize_float32
 from lecturelens.db.connection import get_connection, init_db, init_search_index
 from lecturelens.services.document_store import insert_passages
 from lecturelens.services.lecture_files import extract_material
+from lecturelens.services.workspace import UNFILTERED, LectureFilters
 
 MINILM = "sentence-transformers/all-MiniLM-L6-v2"
 BGE = "BAAI/bge-small-en-v1.5"
@@ -99,14 +100,18 @@ def expand_query(question: str) -> str:
     return " ".join([question, *terms])
 
 
-def keyword_query(question: str) -> str:
+def keyword_terms(question: str) -> list[str]:
     words = dict.fromkeys(
         word
         for word in TOKEN.findall(question.casefold())
         if len(word) > 1 and word not in STOP_WORDS
     )
+    return list(words)[:32]
+
+
+def keyword_query(question: str) -> str:
     # Quoted tokens are FTS terms. Operators and punctuation in the input stay literal.
-    return " OR ".join(f'"{word}"' for word in list(words)[:32])
+    return " OR ".join(f'"{word}"' for word in keyword_terms(question))
 
 
 def reciprocal_rank_fusion(*ranked_ids: list[int]) -> list[int]:
@@ -258,9 +263,8 @@ def index_document_batch(conn, document_id, size=32):
     return indexed < size
 
 
-def _candidates(conn, module_id, question, limit):
-    scope = "d.module_id = ?" if module_id is not None else "1 = 1"
-    params = () if module_id is None else (module_id,)
+def _candidates(conn, module_id, question, limit, filters):
+    scope, params = filters.scope(module_id)
     with _index_transaction(conn):
         fields, passages = _catalog(conn)
         if not conn.execute(
@@ -313,6 +317,8 @@ def search_passages(
     module_id: int | None,
     question: str,
     limit: int = 5,
+    *,
+    filters: LectureFilters = UNFILTERED,
 ):
     """Rank a private library or a selected module and keep the original citations."""
     question = question.strip()
@@ -320,7 +326,9 @@ def search_passages(
         raise ValueError("Enter a question and a positive result limit.")
 
     expanded = expand_query(question)
-    rows, dense_confident = _candidates(conn, module_id, expanded, max(20, limit))
+    rows, dense_confident = _candidates(
+        conn, module_id, expanded, max(20, limit), filters
+    )
     if not rows:
         return []
 
@@ -339,6 +347,43 @@ def search_passages(
         return [row for _, row in ranked[:limit]]
 
     return rows[:limit] if dense_confident else []
+
+
+def related_sources(conn, chunk_id):
+    """Find distinct visual sources in the same module, excluding the cited page."""
+    with _index_transaction(conn):
+        fields, passages = _catalog(conn)
+        anchor = conn.execute(
+            f"SELECT {fields}, d.module_id {passages} WHERE c.id=?", (chunk_id,)
+        ).fetchone()
+        if anchor is None:
+            return None, []
+        _prepare_vectors(
+            conn, fields, passages, "d.module_id=?", (anchor["module_id"],)
+        )
+        return anchor, conn.execute(
+            """
+            WITH candidates AS (
+                SELECT d.id, d.filename, m.title, m.unit, c.page_number,
+                       vec_distance_L2(v.embedding, origin.embedding) AS distance
+                FROM chunks c JOIN documents d ON d.id=c.document_id
+                JOIN materials m ON m.document_id=d.id
+                JOIN vec_chunks v ON v.chunk_id=c.id
+                JOIN vec_chunks origin ON origin.chunk_id=?
+                WHERE d.module_id=? AND (d.id != ? OR c.page_number != ?)
+                  AND ((m.unit='Page' AND lower(d.filename) LIKE '%.pdf')
+                    OR (m.unit='Slide' AND lower(d.filename) LIKE '%.pptx'))
+            )
+            SELECT id, filename, title, unit, page_number FROM candidates
+            GROUP BY id, page_number ORDER BY MIN(distance), id, page_number LIMIT 4
+            """,
+            (
+                chunk_id,
+                anchor["module_id"],
+                anchor["document_id"],
+                anchor["page_number"],
+            ),
+        ).fetchall()
 
 
 def main():

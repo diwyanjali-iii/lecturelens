@@ -1,3 +1,5 @@
+import hashlib
+import re
 import sqlite3
 from contextlib import closing
 from io import BytesIO
@@ -11,7 +13,7 @@ from PIL import Image
 from lecturelens import accounts, web
 from lecturelens.db.connection import get_connection
 from lecturelens.services import handwriting, search
-from lecturelens.services.answers import verify_claims
+from lecturelens.services.answers import Answer, LocalAnswerUnavailable, verify_claims
 from lecturelens.services.evaluate import evaluate, markdown
 from lecturelens.services.index_queue import process_one
 
@@ -161,7 +163,10 @@ def test_verified_answer_renders_only_support_from_the_selected_scope(
     post(client, "/modules", code="DSA", name="Algorithms")
     upload(client, "queues.txt", b"A queue serves the oldest entry first.")
 
+    generated = []
+
     def answer(_question, hits):
+        generated.append(1)
         return verify_claims(
             {
                 "claims": [
@@ -176,11 +181,76 @@ def test_verified_answer_renders_only_support_from_the_selected_scope(
     monkeypatch.setattr(web, "generate_answer", answer)
     fields = {"module": "DSA", "question": "What does a queue serve?"}
     assert client.post("/answer", data={**fields, "csrf": "invalid"}).status_code == 403
-    result = post(client, "/answer", **fields)
+    submission = client.post(
+        "/answer",
+        data={**fields, "csrf": client.cookies["ll_csrf"]},
+        follow_redirects=False,
+    )
+    assert submission.status_code == 303
+    location = submission.headers["Location"]
+    assert location.startswith("/answer?view=")
+    result = client.get(location)
+    assert client.get(location).text == result.text
+    assert generated == [1]
     assert "Cited answer" in result.text
     assert "Unverified claims were omitted (2)." in result.text
     assert "Invented explanation" not in result.text
     assert 'href="#hit-1"' in result.text
+    assert 'aria-label="Module navigation"' in result.text
+
+    post(client, "/logout")
+    signup(client, "other-student")
+    assert client.get(location, follow_redirects=False).headers["Location"] == "/"
+
+
+def test_module_sidebar_is_shared_across_signed_in_pages(client):
+    assert 'aria-label="Module navigation"' not in client.get("/login").text
+    signup(client)
+    post(client, "/modules", code="DSA", name="Algorithms")
+    upload(client, "notes.txt", b"A queue serves the oldest entry first.")
+
+    for path in (
+        "/",
+        "/study",
+        "/settings",
+        "/search?question=queue",
+        "/study/related/1",
+    ):
+        html = client.get(path).text
+        assert html.count('aria-label="Module navigation"') == 1
+        assert "Algorithms" in html
+        assert 'id="new-module-button"' in html
+        assert 'id="new-module"' in html
+    assert 'href="/study" aria-current="page"' in client.get("/study").text
+
+    update = client.post(
+        "/settings/model",
+        data={"embedding": "minilm", "csrf": client.cookies["ll_csrf"]},
+        follow_redirects=False,
+    )
+    assert update.status_code == 303
+    assert "Model saved." in client.get(update.headers["Location"]).text
+
+
+def test_cited_answer_shows_best_matching_excerpt_when_ollama_is_unavailable(
+    client, monkeypatch
+):
+    signup(client)
+    post(client, "/modules", code="DSA", name="Algorithms")
+    upload(client, "queues.txt", b"A queue serves the oldest entry first.")
+
+    def unavailable(_question, _hits):
+        raise LocalAnswerUnavailable("Connection refused")
+
+    monkeypatch.setattr(web, "generate_answer", unavailable)
+    result = post(client, "/answer", module="DSA", question="What does a queue serve?")
+    assert result.status_code == 200
+    cited_answer = result.text.split('aria-label="Cited answer">', 1)[1].split(
+        "</section>", 1
+    )[0]
+    assert "Local AI is unavailable." in cited_answer
+    assert "“A queue serves the oldest entry first.”" in cited_answer
+    assert 'href="#hit-1"' in cited_answer
 
 
 def test_old_password_is_upgraded_and_repeated_logins_get_rate_limited(
@@ -250,3 +320,201 @@ def test_evaluation_matches_document_and_citation(tmp_path, monkeypatch):
         for item in report.values()
     )
     assert "1.000 → 1.000" in markdown(report, report)
+
+
+def pdf_bytes(*pages):
+    with pymupdf.open() as pdf:
+        for text in pages:
+            pdf.new_page().insert_text((50, 50), text)
+        return pdf.tobytes()
+
+
+def test_workspace_filters_and_saved_searches(client, tmp_path, monkeypatch):
+    signup(client)
+    post(client, "/modules", code="DSA", name="Algorithms")
+    upload(client, "first.PDF", pdf_bytes("First algorithm passage"))
+    upload(client, "second.pdf", pdf_bytes("Second algorithm passage"))
+    upload(client, "notes.txt", b"An algorithm described elsewhere.")
+    with (
+        sqlite3.connect(
+            next(
+                path
+                for path in (tmp_path / "library.accounts").glob("*.db")
+                if path.name != "accounts.db"
+            )
+        ) as db,
+        db,
+    ):
+        db.execute("UPDATE documents SET uploaded_at='2026-12-01 23:59:59' WHERE id=1")
+        db.execute("UPDATE documents SET uploaded_at='2026-12-02 00:00:00' WHERE id=2")
+
+    filters = {
+        "lecture": 1,
+        "file_type": "pdf",
+        "uploaded_from": "2026-12-01",
+        "uploaded_through": "2026-12-01",
+    }
+    search_url = "/search?question=algorithm&module=DSA&lecture=1&file_type=pdf"
+    response = client.get(
+        "/search", params={"question": "algorithm", "module": "DSA", **filters}
+    )
+    assert "First algorithm passage" in response.text
+    assert "Second algorithm passage" not in response.text
+    assert 'data-copy-citation="Algorithms – first, p. 1"' in response.text
+    assert (
+        client.get(
+            "/search",
+            params={"question": "algorithm", "lecture": 3, "file_type": "pdf"},
+        ).text.find("No searchable passages match these filters.")
+        != -1
+    )
+    assert (
+        client.get(
+            "/search", params={"question": "algorithm", "uploaded_from": "invalid"}
+        ).status_code
+        == 400
+    )
+
+    query = response.request.url.query.decode().split("&", 2)[2]
+    assert (
+        post(
+            client, "/study/searches?" + query, question="algorithm", module="DSA"
+        ).status_code
+        == 200
+    )
+    study = client.get("/study")
+    assert search_url.replace("&", "&amp;") in study.text
+    assert "Clear history" in study.text
+    assert post(client, "/study/history/clear").status_code == 200
+    study = client.get("/study")
+    assert "No recent searches yet." in study.text
+    assert search_url.replace("&", "&amp;") in study.text
+
+    # Answer generation must rerun the same filtered search.
+
+    def cited_answer(question, hits):
+        assert [hit["document_id"] for hit in hits] == [1]
+        return Answer([(1, hits[0]["content"])], 0)
+
+    monkeypatch.setattr(web, "generate_answer", cited_answer)
+    assert (
+        "First algorithm passage"
+        in post(client, "/answer?" + query, question="algorithm", module="DSA").text
+    )
+
+
+def test_highlight_and_related_sources_use_the_cited_page(client):
+    signup(client)
+    post(client, "/modules", code="DSA", name="Algorithms")
+    upload(client, "queue.pdf", pdf_bytes("A queue retrieves the first item."))
+    upload(
+        client,
+        "list.pdf",
+        pdf_bytes("A list has a first item.", "Another list passage."),
+    )
+    response = client.get("/search", params={"question": "queue", "lecture": 1})
+
+    hit = int(re.search(r'data-match="(\d+)"', response.text)[1])
+    plain = client.get("/files/1/pages/1").content
+    highlighted = client.get("/files/1/pages/1", params={"match": hit, "q": "queue"})
+    assert highlighted.headers["content-type"] == "image/png"
+    assert highlighted.content != plain
+    wrong_match = client.get(
+        "/files/1/pages/1", params={"match": hit + 1, "q": "queue"}
+    )
+    assert wrong_match.content == plain
+
+    related = client.get(f"/study/related/{hit}").text
+    assert "/files/2/pages/1" in related and "/files/2/pages/2" in related
+    assert "/files/1/pages/1" not in related
+
+
+def test_bookmarks_are_private_and_move_with_backup(client):
+    signup(client)
+    post(client, "/modules", code="DSA", name="Algorithms")
+    original = pdf_bytes("Study this queue.")
+    upload(client, "queue.pdf", original)
+    fields = {
+        "document_id": 1,
+        "position": 1,
+        "source_hash": hashlib.sha256(original).hexdigest(),
+        "note": "Remember to check the head.",
+        "bookmarked": "true",
+    }
+    assert (
+        client.post("/study/notes", data={**fields, "csrf": "bad"}).status_code == 403
+    )
+    assert post(client, "/study/notes", **{**fields, "position": 2}).status_code == 404
+    assert "Remember to check the head." in post(client, "/study/notes", **fields).text
+    post(client, "/study/searches?lecture=1", question="queues", module="DSA")
+    assert (
+        client.post(
+            "/files/1/replace",
+            data={"csrf": client.cookies["ll_csrf"]},
+            files={"material": ("revised.pdf", pdf_bytes("A different version."))},
+        ).status_code
+        == 200
+    )
+    assert "Source replaced" in client.get("/study").text
+    backup = client.get("/settings/backup").content
+
+    post(client, "/logout")
+    signup(client, "another-student")
+    assert "Remember to check the head." not in client.get("/study").text
+    assert post(client, "/study/notes", **fields).status_code == 404
+    post(client, "/modules", code="DSA", name="Algorithms")
+    upload(client, "other.txt", b"A different lecture before import.")
+    restored = client.post(
+        "/settings/restore",
+        data={"csrf": client.cookies["ll_csrf"]},
+        files={"backup": ("lecturelens.zip", BytesIO(backup))},
+    )
+    assert restored.status_code == 200
+    study = client.get("/study").text
+    assert "Remember to check the head." in study
+    assert "Source replaced" in study
+    assert "module=DSA&amp;lecture=2" in study
+
+
+def test_recording_links_seek_exact_and_legacy_timestamps(
+    client, tmp_path, monkeypatch
+):
+
+    def extract(filename, data, ocr, **options):
+        options["timestamps"][1] = 67.25
+        return "Segment", [(1, "[1:07] Review the queue in this recording.")]
+
+    monkeypatch.setattr(web, "extract_material", extract)
+    signup(client)
+    post(client, "/modules", code="DSA", name="Algorithms")
+    data = b"recording bytes"
+    upload(client, "lecture.wav", data)
+    results = client.get("/search", params={"question": "queue"}).text
+    assert 'data-media-start="67.25"' in results and "Play from 1:07" in results
+
+    part = client.get("/files/1/media", headers={"Range": "bytes=1-4"})
+    assert part.status_code == 206 and part.content == data[1:5]
+    assert part.headers["Content-Range"] == f"bytes 1-4/{len(data)}"
+    assert part.headers["content-type"] == "audio/wav"
+    assert (
+        client.get("/files/1/media", headers={"Range": "bytes=99-"}).status_code == 416
+    )
+
+    with (
+        sqlite3.connect(
+            next(
+                path
+                for path in (tmp_path / "library.accounts").glob("*.db")
+                if path.name != "accounts.db"
+            )
+        ) as db,
+        db,
+    ):
+        db.execute("DELETE FROM media_timestamps")
+    assert (
+        'data-media-start="67"'
+        in client.get("/search", params={"question": "queue"}).text
+    )
+    post(client, "/logout")
+    signup(client, "other")
+    assert client.get("/files/1/media").status_code == 404

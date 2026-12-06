@@ -67,7 +67,16 @@
         {% endif %}
       </div>
     </header>
+    {% if user %}
+      <div class="grid min-h-[calc(100dvh-4rem)] grid-cols-1 md:grid-cols-[13.5rem_minmax(0,1fr)] {% block workspace_columns %}xl:grid-cols-[14.5rem_minmax(0,1fr)] 2xl:grid-cols-[16rem_minmax(0,1fr)]{% endblock %}">
+        {% include "sidebar.html" %}
+    {% endif %}
     {% block content %}{% endblock %}
+    {% if user %}
+      </div>
+      {% include "new_module.html" %}
+    {% endif %}
+    {% block dialogs %}{% endblock %}
     <script>
       const themeButton = document.getElementById("theme");
       function labelTheme() {
@@ -82,23 +91,21 @@
         labelTheme();
       });
 
-      // Refresh saved PyCharm edits on pages opened with GET.
+      {% if refreshable %}
+      // Reload this GET page in place when a local template edit is saved.
       const version = {{ preview_version | tojson }};
       async function checkTemplate() {
         try {
           const response = await fetch("/preview-version", {cache: "no-store"});
           if (response.ok && await response.json() !== version) {
-            if (["/", "/search", "/login", "/signup", "/settings"].includes(location.pathname)) {
-              location.replace(location.pathname + location.search);
-            } else {
-              location.replace("/");
-            }
+            location.reload();
             return;
           }
         } catch { /* Retry when the local server is available. */ }
         setTimeout(checkTemplate, 1000);
       }
       setTimeout(checkTemplate, 1000);
+      {% endif %}
     </script>
     {% block scripts %}{% endblock %}
   </body>

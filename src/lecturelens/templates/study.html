@@ -1,35 +1,8 @@
 {% extends "base.html" %}
 {% from "ui.html" import icon, field, label, primary, secondary, dialog_header %}
+{% from "source_controls.html" import open_source, note_button, viewers %}
+{% block workspace_columns %}xl:grid-cols-[14.5rem_minmax(0,1fr)_19rem] 2xl:grid-cols-[16rem_minmax(0,1fr)_22rem]{% endblock %}
 {% block content %}
-<div class="grid min-h-[calc(100dvh-4rem)] grid-cols-1 md:grid-cols-[13.5rem_minmax(0,1fr)] xl:grid-cols-[14.5rem_minmax(0,1fr)_19rem] 2xl:grid-cols-[16rem_minmax(0,1fr)_22rem]">
-  <aside aria-label="Module navigation" class="border-b border-slate-200 bg-white p-3 sm:p-4 md:sticky md:top-16 md:h-[calc(100dvh-4rem)] md:overflow-y-auto md:border-b-0 md:border-r dark:border-zinc-800 dark:bg-zinc-900">
-    <a href="/" {% if not active %}aria-current="page"{% endif %}
-       class="flex items-center gap-2.5 rounded-xl px-3 py-2.5 text-sm font-semibold {% if not active %}bg-indigo-50 text-indigo-700 dark:bg-indigo-500/15 dark:text-indigo-200{% else %}text-slate-700 hover:bg-slate-100 dark:text-zinc-300 dark:hover:bg-zinc-800{% endif %}">
-      {{ icon('library') }} Module library
-    </a>
-
-    <div class="mb-2 mt-5 flex items-center justify-between px-1">
-      <h2 class="text-sm font-semibold tracking-tight text-slate-800 dark:text-zinc-200">My Modules</h2>
-      {% if modules %}<span class="text-xs text-slate-500 dark:text-zinc-400">{{ modules|length }}</span>{% endif %}
-    </div>
-    <nav aria-label="My modules" class="flex gap-1.5 overflow-x-auto px-1 pb-1 md:flex-col md:overflow-visible">
-      {% for item in modules %}
-        <a href="/?{{ {'module':item.code}|urlencode }}"
-           {% if active and item.id == active.id %}aria-current="page"{% endif %}
-           class="flex min-w-0 max-w-48 shrink-0 items-center gap-2.5 rounded-xl px-3 py-2.5 text-sm md:max-w-none {% if active and item.id == active.id %}bg-indigo-50 font-semibold text-indigo-700 dark:bg-indigo-500/15 dark:text-indigo-200{% else %}text-slate-700 hover:bg-slate-100 dark:text-zinc-300 dark:hover:bg-zinc-800{% endif %}">
-          {{ icon('folder') }}
-          <span class="min-w-0">
-            <span class="block break-words">{{ item.name }}</span>
-            <span class="mt-0.5 block break-words text-xs text-slate-500 dark:text-zinc-400">{{ item.code }}</span>
-          </span>
-        </a>
-      {% endfor %}
-    </nav>
-    <button type="button" data-open-dialog="new-module" class="{{ secondary }} mt-3 w-full justify-start">
-      {{ icon('plus') }} New Module
-    </button>
-  </aside>
-
   <main class="min-w-0 px-4 pb-6 pt-7 sm:px-8 lg:px-10">
     <div class="mx-auto flex min-h-full max-w-5xl flex-col">
       <div class="flex items-start justify-between gap-4 border-b border-slate-200 pb-5 dark:border-zinc-800">
@@ -88,21 +61,37 @@
         </section>
       {% else %}
         <section class="flex-1 space-y-3 py-6" aria-labelledby="matches-heading">
-          <h2 id="matches-heading" class="text-lg font-semibold tracking-tight">Matching passages</h2>
-          {% if results %}
-            <form method="post" action="/answer">
-              <input type="hidden" name="csrf" value="{{ csrf }}">
-              <input type="hidden" name="question" value="{{ question }}">
-              <input type="hidden" name="module" value="{{ active.code if active else '' }}">
-              <button class="{{ secondary }}">{{ icon('sparkles') }} Build cited answer</button>
-            </form>
-          {% endif %}
-          {% if answer or answer_message %}
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <h2 id="matches-heading" class="text-lg font-semibold tracking-tight">Matching passages</h2>
+            <div class="flex flex-wrap gap-2">
+              {% set filter_query = '?' ~ (filters.params()|urlencode) if filters.params() else '' %}
+              {% if saved_search %}
+                <a href="/study" class="{{ secondary }}">{{ icon('bookmark') }} Search saved</a>
+              {% else %}
+                <form method="post" action="/study/searches{{ filter_query }}">
+                  <input type="hidden" name="csrf" value="{{ csrf }}">
+                  <input type="hidden" name="question" value="{{ question }}">
+                  <input type="hidden" name="module" value="{{ active.code if active else '' }}">
+                  <button class="{{ secondary }}">{{ icon('bookmark') }} Save search</button>
+                </form>
+              {% endif %}
+              {% if results %}
+                <form method="post" action="/answer{{ filter_query }}">
+                  <input type="hidden" name="csrf" value="{{ csrf }}">
+                  <input type="hidden" name="question" value="{{ question }}">
+                  <input type="hidden" name="module" value="{{ active.code if active else '' }}">
+                  <button class="{{ secondary }}">{{ icon('sparkles') }} Build cited answer</button>
+                </form>
+              {% endif %}
+            </div>
+          </div>
+          {% if answer %}
             <section class="rounded-2xl border border-slate-200 bg-white p-4 dark:border-zinc-800 dark:bg-zinc-900" aria-label="Cited answer">
               <h3 class="font-semibold">Cited answer</h3>
-              {% if answer_message %}
-                <p class="mt-2 text-sm" role="status">{{ answer_message }}</p>
-              {% elif answer.claims %}
+              {% if answer.source_excerpt %}
+                <p class="mt-2 text-sm" role="status">Local AI is unavailable. Showing the best matching lecture excerpt.</p>
+              {% endif %}
+              {% if answer.claims %}
                 <ul class="mt-2 space-y-2 text-sm leading-6">
                   {% for number, text in answer.claims %}
                     {% set match = results[number - 1] %}
@@ -133,14 +122,26 @@
                     <a class="rounded text-indigo-700 hover:underline dark:text-indigo-300" href="/files/{{ source.id }}">{{ source.filename }}</a> · {{ source.unit }} {{ hit.page_number }}
                   </p>
                   <p class="mt-3 break-words text-sm leading-7 text-slate-700 dark:text-zinc-300">{{ hit.content }}</p>
-                  {% if citation_url %}
-                    <button type="button" class="{{ secondary }} mt-3" data-open-dialog="citation-page"
-                            data-citation-url="{{ citation_url }}"
-                            data-citation-title="{{ source.title }} · {{ source.unit }} {{ hit.page_number }}"
-                            data-citation-file="{{ source.filename }}">
-                      {{ icon('file') }} {{ 'Open slide' if powerpoint_slide_url else 'Open page' }}
+                  <div class="mt-3 flex flex-wrap gap-2">
+                    {{ open_source(source, hit.page_number, hit.id, question) }}
+                    {% if citation_url %}
+                      {{ note_button(source, hit.page_number, notes.get(hit.id), source.file_hash) }}
+                    {% endif %}
+                    {% if hit.id in timestamps %}
+                      {% set start = timestamps[hit.id] %}
+                      <button type="button" class="{{ secondary }}" data-media-url="/files/{{ source.id }}/media"
+                              data-media-video="{{ 'true' if source.filename.rsplit('.', 1)[-1].lower() in ['m4v', 'mkv', 'mov', 'mp4', 'webm'] else 'false' }}"
+                              data-media-start="{{ start }}" data-media-download="/files/{{ source.id }}"
+                              data-citation-title="{{ source.title }} · {{ timestamp_label(start) }}" data-citation-file="{{ source.filename }}">
+                        {{ icon('play') }} Play from {{ timestamp_label(start) }}
+                      </button>
+                    {% endif %}
+                    <a href="/study/related/{{ hit.id }}" class="{{ secondary }}">Related slides</a>
+                    <button type="button" class="{{ secondary }}" data-copy-citation="{{ source.module_name }} – {{ source.title }}, {% if source.unit == 'Page' %}p. {{ hit.page_number }}{% elif hit.id in timestamps %}{{ timestamp_label(timestamps[hit.id]) }}{% else %}{{ source.unit }} {{ hit.page_number }}{% endif %}">
+                      {{ icon('copy') }} Copy citation
                     </button>
-                  {% endif %}
+                  </div>
+                  <p class="mt-1 break-words text-xs text-slate-600 dark:text-zinc-400" data-copy-status role="status"></p>
                 </div>
                 {% if pdf_page_url %}
                   <details class="source-preview group mt-3 min-w-0" name="search-source">
@@ -148,7 +149,7 @@
                       {{ icon('eye') }} View source · Page {{ hit.page_number }}
                       {{ icon('chevron', 'size-3.5 group-open:rotate-180') }}
                     </summary>
-                    <img src="{{ pdf_page_url }}" loading="lazy"
+                    <img src="{{ pdf_page_url }}?{{ {'match': hit.id, 'q': question}|urlencode }}" loading="lazy"
                          class="mt-3 h-auto w-full rounded-lg border border-slate-200 bg-white dark:border-zinc-800"
                          alt="Page {{ hit.page_number }} of {{ source.title }}">
                   </details>
@@ -156,7 +157,7 @@
               </article>
             {% endif %}
           {% else %}
-            <p class="rounded-2xl border border-dashed border-slate-200 p-6 text-sm text-slate-600 dark:border-zinc-800 dark:text-zinc-400">{{ 'No confident match. Try a more specific question or choose a different module.' if no_confident_match else 'There are no searchable passages in this selection yet.' }}</p>
+            <p class="rounded-2xl border border-dashed border-slate-200 p-6 text-sm text-slate-600 dark:border-zinc-800 dark:text-zinc-400">{{ 'No confident match. Try a more specific question or choose a different module.' if no_confident_match else 'No searchable passages match these filters.' if filters.params() else 'There are no searchable passages in this selection yet.' }}</p>
           {% endfor %}
         </section>
       {% endif %}
@@ -165,7 +166,7 @@
         <form action="/search" class="mt-2 pb-2 md:sticky md:bottom-0 md:z-10">
           <div class="rounded-2xl border border-slate-200 bg-white p-2.5 shadow-lg shadow-slate-900/5 focus-within:border-indigo-400 focus-within:ring-2 focus-within:ring-indigo-500/15 dark:border-zinc-800 dark:bg-zinc-900 dark:shadow-black/25">
             <label class="sr-only" for="question">Your question</label>
-            <input type="search" id="question" name="question" value="{{ question }}" placeholder="Ask a question about your lectures…" required
+            <input type="search" id="question" name="question" value="{{ question }}" placeholder="Ask a question about your lectures…" maxlength="1000" required
                    class="w-full rounded-lg border-0 bg-transparent px-3 py-2.5 text-base text-slate-900 outline-none placeholder:text-slate-500 dark:text-zinc-100 dark:placeholder:text-zinc-400">
             <div class="mt-1 flex items-center justify-between gap-2 px-1 pb-1">
               <div class="relative min-w-0">
@@ -180,6 +181,41 @@
               </div>
               <button class="{{ primary }} shrink-0">{{ icon('search') }} Search</button>
             </div>
+            {% if catalogue %}
+              <details class="mx-1 mt-2 rounded-xl border border-slate-200 dark:border-zinc-800">
+                <summary class="flex cursor-pointer items-center gap-2 px-3 py-2 text-sm font-medium">
+                  {{ icon('chevron') }} Filters{% if filters.params() %} ({{ filters.params()|length }}){% endif %}
+                </summary>
+                <div class="grid gap-3 px-3 pb-3 sm:grid-cols-2">
+                  <div class="min-w-0">
+                    <label for="filter-lecture" class="{{ label }}">Lecture</label>
+                    <select id="filter-lecture" name="lecture" class="{{ field }}">
+                      <option value="">All lectures</option>
+                      {% for item in catalogue %}
+                        <option value="{{ item.id }}"{% if filters.lecture == item.id %} selected{% endif %}>{{ item.title }} · {{ item.module_name }}</option>
+                      {% endfor %}
+                    </select>
+                  </div>
+                  <div>
+                    <label for="filter-type" class="{{ label }}">File type</label>
+                    <select id="filter-type" name="file_type" class="{{ field }}">
+                      <option value="">All types</option>
+                      {% for file in file_types %}
+                        <option value="{{ file }}"{% if filters.file_type == file %} selected{% endif %}>{{ file|upper }}</option>
+                      {% endfor %}
+                    </select>
+                  </div>
+                  <div>
+                    <label for="uploaded-from" class="{{ label }}">Uploaded from</label>
+                    <input id="uploaded-from" name="uploaded_from" type="date" value="{{ filters.uploaded_from or '' }}" class="{{ field }}">
+                  </div>
+                  <div>
+                    <label for="uploaded-through" class="{{ label }}">Uploaded through</label>
+                    <input id="uploaded-through" name="uploaded_through" type="date" value="{{ filters.uploaded_through or '' }}" class="{{ field }}">
+                  </div>
+                </div>
+              </details>
+            {% endif %}
           </div>
         </form>
       {% endif %}
@@ -230,41 +266,11 @@
       <p class="text-sm leading-6 text-slate-500 dark:text-zinc-400">Choose a module to see its lectures and upload files.</p>
     {% endif %}
   </aside>
-</div>
+{% endblock %}
 
+{% block dialogs %}
 {% set dialog_class = "m-auto max-h-[90dvh] w-[calc(100%-2rem)] max-w-md rounded-2xl border border-slate-200 bg-white p-5 text-slate-900 shadow-xl backdrop:bg-slate-950/45 sm:p-6 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-100" %}
-{% if results %}
-  <dialog id="citation-page" aria-labelledby="citation-page-title" class="{{ dialog_class|replace('max-w-md', 'max-w-6xl') }}">
-    {{ dialog_header('citation-page-title', 'Cited page') }}
-    <p id="citation-page-file" class="mb-3 break-words text-sm text-slate-500 dark:text-zinc-400"></p>
-    <p id="citation-page-status" class="mb-3 text-sm text-slate-500 dark:text-zinc-400" role="status"></p>
-    <div id="citation-slide-text" class="rounded-lg border border-slate-200 p-4 dark:border-zinc-800" hidden>
-      <h3 class="mb-3 text-sm font-semibold">Slide text</h3>
-      <p class="whitespace-pre-wrap break-words text-sm leading-7"></p>
-    </div>
-    <img id="citation-page-image" class="mx-auto h-auto max-w-full rounded-lg border border-slate-200 bg-white dark:border-zinc-800"
-         alt="" hidden>
-  </dialog>
-{% endif %}
-
-<dialog id="new-module" aria-labelledby="new-module-title" class="{{ dialog_class }}">
-  {{ dialog_header('new-module-title', 'New module') }}
-  <form method="post" action="/modules" class="space-y-4">
-    <input type="hidden" name="csrf" value="{{ csrf }}">
-    <div>
-      <label class="{{ label }}" for="module-name">Module name</label>
-      <input class="{{ field }}" id="module-name" name="name" placeholder="e.g. Data Structures" required autofocus>
-    </div>
-    <div>
-      <label class="{{ label }}" for="module-code">Module code</label>
-      <input class="{{ field }}" id="module-code" name="code" placeholder="e.g. CS101" required>
-    </div>
-    <div class="flex justify-end gap-2">
-      <button type="button" data-close-dialog class="{{ secondary }}">Cancel</button>
-      <button class="{{ primary }}">Create module</button>
-    </div>
-  </form>
-</dialog>
+{% if results %}{{ viewers(csrf, true) }}{% endif %}
 
 {% if active %}
   <dialog id="upload-lecture" aria-labelledby="upload-lecture-title" class="{{ dialog_class }}">
@@ -342,8 +348,9 @@
 {% endblock %}
 
 {% block scripts %}
+{% include "source_preview_script.html" %}
 <script>
-  document.querySelectorAll("[data-open-dialog]").forEach(button => {
+  document.querySelectorAll("[data-open-dialog]:not([data-note-document], [data-citation-url])").forEach(button => {
     button.addEventListener("click", () => {
       const dialog = document.getElementById(button.dataset.openDialog);
       if (button.dataset.renameUrl) {
@@ -358,66 +365,9 @@
       dialog.showModal();
     });
   });
-  document.querySelectorAll("[data-close-dialog]").forEach(button => {
+  document.querySelectorAll("[data-close-dialog]:not(#citation-page *, #study-note *, #new-module *)").forEach(button => {
     button.addEventListener("click", () => button.closest("dialog").close());
   });
-
-  const citationViewer = document.getElementById("citation-page");
-  if (citationViewer) {
-    const image = document.getElementById("citation-page-image");
-    const status = document.getElementById("citation-page-status");
-    const slideText = document.getElementById("citation-slide-text");
-    let pending;
-    let imageUrl;
-
-    function clearPreview() {
-      pending?.abort();
-      image.hidden = true;
-      image.removeAttribute("src");
-      if (imageUrl) URL.revokeObjectURL(imageUrl);
-      imageUrl = undefined;
-      slideText.hidden = true;
-    }
-
-    citationViewer.addEventListener("close", () => {
-      if (!citationViewer.open) clearPreview();
-    });
-    document.querySelectorAll("[data-citation-url]").forEach(button => {
-      button.addEventListener("click", async () => {
-        clearPreview();
-        pending = new AbortController();
-        const { signal } = pending;
-        const { citationTitle, citationFile, citationUrl } = button.dataset;
-        document.getElementById("citation-page-title").textContent = citationTitle;
-        document.getElementById("citation-page-file").textContent = citationFile;
-        status.textContent = "Loading source…";
-        try {
-          const response = await fetch(citationUrl, { signal });
-          if (!response.ok) throw new Error("Source unavailable");
-          if (response.headers.get("content-type") === "image/png") {
-            const blob = await response.blob();
-            if (signal.aborted) return;
-            imageUrl = URL.createObjectURL(blob);
-            image.alt = citationTitle;
-            image.src = imageUrl;
-            await image.decode();
-            if (signal.aborted) return;
-            image.hidden = false;
-            status.textContent = "";
-          } else {
-            const { text } = await response.json();
-            if (signal.aborted) return;
-            slideText.querySelector("p").textContent =
-              text.trim() || "This slide has no extractable text.";
-            slideText.hidden = false;
-            status.textContent = "Showing extracted text because a visual preview is unavailable.";
-          }
-        } catch {
-          if (!signal.aborted) status.textContent = "This source could not be loaded.";
-        }
-      });
-    });
-  }
 
   const moduleOptions = document.getElementById("module-options");
   if (moduleOptions) {

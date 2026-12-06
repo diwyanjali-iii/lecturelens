@@ -6,6 +6,7 @@ import os
 import secrets
 import sqlite3
 from contextlib import asynccontextmanager, closing
+from dataclasses import asdict
 from pathlib import Path
 from threading import Event, Thread
 from typing import Annotated
@@ -27,7 +28,12 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from lecturelens.accounts import Accounts
 from lecturelens.db.connection import get_connection, init_db, init_search_index
-from lecturelens.services.answers import LocalAnswerUnavailable, generate_answer
+from lecturelens.services.answers import (
+    Answer,
+    LocalAnswerUnavailable,
+    excerpt_from_best_match,
+    generate_answer,
+)
 from lecturelens.services.backup import (
     MAX_MATERIAL_BYTES,
     export_library,
@@ -42,8 +48,35 @@ from lecturelens.services.pdf_extractor import (
     PDFPageLimitError,
     configured_page_limit,
 )
-from lecturelens.services.search import BGE, search_passages
-from lecturelens.services.slide_preview import page_image, powerpoint_slide_image
+from lecturelens.services.search import (
+    BGE,
+    expand_query,
+    keyword_terms,
+    related_sources,
+    search_passages,
+)
+from lecturelens.services.slide_preview import (
+    highlight_page,
+    page_image,
+    powerpoint_slide_image,
+)
+from lecturelens.services.workspace import (
+    UNFILTERED,
+    LectureFilters,
+    clear_unused_searches,
+    file_type,
+    init_workspace,
+    media_range,
+    media_type,
+    record_search,
+    remember_page,
+    remembered_page,
+    result_timestamps,
+    search_parameters,
+    stored_notes,
+    stored_searches,
+    timestamp_label,
+)
 
 
 def create_app(database: Path = Path("lectures.db"), *, background_indexing=True):
@@ -70,7 +103,9 @@ def create_app(database: Path = Path("lectures.db"), *, background_indexing=True
     templates = Environment(
         loader=PackageLoader("lecturelens", "templates"), autoescape=select_autoescape()
     )
-    templates.globals["pdf_page_limit"] = configured_page_limit()
+    templates.globals.update(
+        pdf_page_limit=configured_page_limit(), timestamp_label=timestamp_label
+    )
     folder = Path(__file__).with_name("templates")
 
     @app.get("/assets/navbar-logo.jpg", response_class=FileResponse)
@@ -83,10 +118,20 @@ def create_app(database: Path = Path("lectures.db"), *, background_indexing=True
     def preview_version():
         return str(max(p.stat().st_mtime_ns for p in folder.iterdir() if p.is_file()))
 
-    def page(request, **values):
+    def module_list(conn):
+        return conn.execute("SELECT * FROM modules ORDER BY name, code").fetchall()
+
+    def page(request, *, conn=None, **values):
         token = request.cookies.get("ll_csrf") or secrets.token_urlsafe(32)
-        html = templates.get_template(values.pop("template", "study.html")).render(
-            csrf=token, preview_version=preview_version(), **values
+        template = values.pop("template", "study.html")
+        if conn is not None and "modules" not in values:
+            values["modules"] = module_list(conn)
+        html = templates.get_template(template).render(
+            csrf=token,
+            preview_version=preview_version(),
+            refreshable=request.method == "GET",
+            page_template=template,
+            **values,
         )
         response = HTMLResponse(
             html,
@@ -107,6 +152,7 @@ def create_app(database: Path = Path("lectures.db"), *, background_indexing=True
     def library(user):
         conn = get_connection(accounts.root / (user["library"] + ".db"))
         init_ingestion(conn)
+        init_workspace(conn)
         return conn
 
     def redirect(path, **params):
@@ -199,6 +245,7 @@ def create_app(database: Path = Path("lectures.db"), *, background_indexing=True
         return page(
             request,
             user=user,
+            conn=conn,
             template="settings.html",
             model=model,
             message=message,
@@ -206,12 +253,21 @@ def create_app(database: Path = Path("lectures.db"), *, background_indexing=True
         )
 
     @app.get("/settings")
-    def settings(request: Request):
+    def settings(
+        request: Request, updated: str = "", restored: int = -1, duplicates: int = -1
+    ):
         user = current(request)
         if not user:
             return redirect("/login")
+        message = ""
+        if updated == "model":
+            message = "Model saved. Existing lectures are queued for re-indexing."
+        elif min(restored, duplicates) >= 0:
+            message = (
+                f"Restored {restored} lectures and skipped {duplicates} duplicates."
+            )
         with closing(library(user)) as conn:
-            return settings_page(request, conn, user)
+            return settings_page(request, conn, user, message=message)
 
     @app.post("/settings/model")
     def set_model(request: Request, embedding: str = Form(), csrf: str = Form()):
@@ -248,12 +304,7 @@ def create_app(database: Path = Path("lectures.db"), *, background_indexing=True
                        WHERE true GROUP BY document_id
                        ON CONFLICT(document_id) DO UPDATE SET failed=0"""
                 )
-            return settings_page(
-                request,
-                conn,
-                user,
-                message="Model saved. Existing lectures are queued for re-indexing.",
-            )
+        return redirect("/settings", updated="model")
 
     @app.get("/settings/backup")
     def download_backup(request: Request):
@@ -299,12 +350,7 @@ def create_app(database: Path = Path("lectures.db"), *, background_indexing=True
                     status=400,
                     message=f"Could not restore the backup. {str(exc).splitlines()[0]}",
                 )
-            return settings_page(
-                request,
-                conn,
-                user,
-                message=f"Restored {added} lectures and skipped {duplicates} duplicates.",
-            )
+        return redirect("/settings", restored=added, duplicates=duplicates)
 
     @app.post("/logout")
     def logout(request: Request, csrf: str = Form()):
@@ -326,9 +372,9 @@ def create_app(database: Path = Path("lectures.db"), *, background_indexing=True
         status=200,
         no_confident_match=False,
         answer=None,
-        answer_message="",
+        filters=UNFILTERED,
     ):
-        modules = conn.execute("SELECT * FROM modules ORDER BY name, code").fetchall()
+        modules = module_list(conn)
         active = next((m for m in modules if m["code"] == module), None)
         docs = []
         if active:
@@ -348,13 +394,42 @@ def create_app(database: Path = Path("lectures.db"), *, background_indexing=True
             sources = {
                 row["id"]: row
                 for row in conn.execute(
-                    f"""SELECT d.id, d.filename, m.title, m.unit, modules.name AS module_name
+                    f"""SELECT d.id, d.filename, d.file_hash, m.title, m.unit, modules.name AS module_name
                     FROM documents d JOIN materials m ON m.document_id = d.id
                     JOIN modules ON modules.id = d.module_id
                     WHERE d.id IN ({placeholders})""",
                     ids,
                 )
             }
+        catalogue = conn.execute("""
+            SELECT d.id, d.filename, m.title, mod.name AS module_name, mod.code
+            FROM documents d JOIN materials m ON m.document_id=d.id
+            JOIN modules mod ON mod.id=d.module_id
+            ORDER BY mod.name, m.title, d.id
+        """).fetchall()
+        types = sorted({file_type(doc["filename"]) for doc in catalogue} - {""})
+        parameters = (
+            search_parameters(question.strip(), module, filters)
+            if question.strip()
+            else ""
+        )
+        saved = (
+            conn.execute(
+                "SELECT id FROM study_searches WHERE parameters=? AND saved_at IS NOT NULL",
+                (parameters,),
+            ).fetchone()
+            if parameters
+            else None
+        )
+        notes = {}
+        for hit in results or ():
+            source = sources.get(hit["document_id"])
+            if source is not None and source["unit"] in {"Page", "Slide"}:
+                notes[hit["id"]] = conn.execute(
+                    """SELECT note, bookmarked FROM study_notes
+                       WHERE document_id=? AND source_hash=? AND position=?""",
+                    (source["id"], source["file_hash"], hit["page_number"]),
+                ).fetchone()
         return page(
             request,
             user=user,
@@ -365,19 +440,26 @@ def create_app(database: Path = Path("lectures.db"), *, background_indexing=True
             results=results,
             no_confident_match=no_confident_match,
             answer=answer,
-            answer_message=answer_message,
             by_id=sources,
+            catalogue=catalogue,
+            file_types=types,
+            filters=filters,
+            saved_search=saved,
+            notes=notes,
+            timestamps=result_timestamps(conn, results or (), sources),
             message=message,
             status=status,
         )
 
     @app.get("/")
-    def home(request: Request, module: str = ""):
+    def home(request: Request, module: str = "", notice: str = ""):
         user = current(request)
         if not user:
             return redirect("/login")
         with closing(library(user)) as conn:
-            return render(request, conn, user, module)
+            saved = remembered_page(conn, "import", notice)
+            message = saved["message"] if saved and saved["module"] == module else ""
+            return render(request, conn, user, module, message=message)
 
     @app.post("/modules")
     def create_module(
@@ -421,6 +503,151 @@ def create_app(database: Path = Path("lectures.db"), *, background_indexing=True
             conn.execute("DELETE FROM modules WHERE id = ?", (module_id,))
         return redirect("/")
 
+    @app.get("/study")
+    def study(request: Request, updated: str = ""):
+        user = current(request)
+        if not user:
+            return redirect("/login")
+        with closing(library(user)) as conn:
+            return page(
+                request,
+                template="workspace.html",
+                user=user,
+                conn=conn,
+                notes=stored_notes(conn),
+                saved_searches=stored_searches(conn, saved=True),
+                recent_searches=stored_searches(conn, saved=False),
+                updated=updated,
+            )
+
+    @app.post("/study/searches")
+    def save_search(
+        request: Request,
+        question: str = Form(),
+        module: str = Form(""),
+        csrf: str = Form(),
+    ):
+        user = current(request)
+        if not user:
+            return redirect("/login")
+        check(request, csrf)
+        question = question.strip()
+        try:
+            filters = LectureFilters.read(request.query_params)
+        except ValueError as exc:
+            raise HTTPException(400, "Choose valid search filters.") from exc
+        if not 1 <= len(question) <= 1000:
+            raise HTTPException(400, "Enter a question of up to 1,000 characters.")
+        with closing(library(user)) as conn:
+            record_search(
+                conn, question, search_parameters(question, module, filters), save=True
+            )
+        return redirect("/study", updated="search")
+
+    @app.post("/study/searches/{search_id}/remove")
+    def unsave_search(request: Request, search_id: int, csrf: str = Form()):
+        user = current(request)
+        if not user:
+            return redirect("/login")
+        check(request, csrf)
+        with closing(library(user)) as conn, conn:
+            conn.execute(
+                "UPDATE study_searches SET saved_at=NULL WHERE id=?", (search_id,)
+            )
+            clear_unused_searches(conn)
+        return redirect("/study")
+
+    @app.post("/study/history/clear")
+    def clear_history(request: Request, csrf: str = Form()):
+        user = current(request)
+        if not user:
+            return redirect("/login")
+        check(request, csrf)
+        with closing(library(user)) as conn, conn:
+            conn.execute("UPDATE study_searches SET searched_at=NULL")
+            clear_unused_searches(conn)
+        return redirect("/study", updated="history")
+
+    @app.post("/study/notes")
+    def update_note(
+        request: Request,
+        document_id: int = Form(ge=1, le=2**63 - 1),
+        position: int = Form(ge=1, le=2**63 - 1),
+        source_hash: str = Form(),
+        note: str = Form("", max_length=4000),
+        bookmarked: bool = Form(False),
+        csrf: str = Form(),
+    ):
+        user = current(request)
+        if not user:
+            return redirect("/login")
+        check(request, csrf)
+        note = note.strip()
+        with closing(library(user)) as conn, conn:
+            conn.execute("BEGIN IMMEDIATE")
+            previous = conn.execute(
+                """SELECT unit FROM study_notes
+                   WHERE document_id=? AND source_hash=? AND position=?""",
+                (document_id, source_hash, position),
+            ).fetchone()
+            if not (note or bookmarked):
+                conn.execute(
+                    "DELETE FROM study_notes WHERE document_id=? AND source_hash=? AND position=?",
+                    (document_id, source_hash, position),
+                )
+            else:
+                source = (
+                    previous
+                    or conn.execute(
+                        """SELECT m.unit FROM documents d JOIN materials m ON m.document_id=d.id
+                       WHERE d.id=? AND d.file_hash=?
+                       AND ((m.unit='Page' AND lower(d.filename) LIKE '%.pdf')
+                         OR (m.unit='Slide' AND lower(d.filename) LIKE '%.pptx'))
+                         AND EXISTS (SELECT 1 FROM chunks c WHERE c.document_id=d.id
+                                     AND c.page_number=?)""",
+                        (document_id, source_hash, position),
+                    ).fetchone()
+                )
+                if source is None:
+                    raise HTTPException(404, "This citation is no longer available.")
+                conn.execute(
+                    """INSERT INTO study_notes(document_id,source_hash,position,unit,note,bookmarked)
+                       VALUES (?,?,?,?,?,?) ON CONFLICT(document_id,source_hash,position)
+                       DO UPDATE SET note=excluded.note, bookmarked=excluded.bookmarked,
+                                     updated_at=CURRENT_TIMESTAMP""",
+                    (
+                        document_id,
+                        source_hash,
+                        position,
+                        source["unit"],
+                        note,
+                        bookmarked,
+                    ),
+                )
+        return redirect("/study", updated="note")
+
+    @app.get("/study/related/{chunk_id}")
+    def related_slides(request: Request, chunk_id: int):
+        user = current(request)
+        if not user:
+            return redirect("/login")
+        with closing(library(user)) as conn:
+            anchor, suggestions = related_sources(conn, chunk_id)
+            if anchor is None:
+                raise HTTPException(404, "This result is no longer available.")
+            active = conn.execute(
+                "SELECT * FROM modules WHERE id=?", (anchor["module_id"],)
+            ).fetchone()
+            return page(
+                request,
+                template="related.html",
+                user=user,
+                conn=conn,
+                active=active,
+                suggestions=suggestions,
+                anchor=anchor,
+            )
+
     @app.get("/search")
     def search(request: Request, question: str, module: str = ""):
         return search_view(request, question, module)
@@ -434,6 +661,41 @@ def create_app(database: Path = Path("lectures.db"), *, background_indexing=True
     ):
         check(request, csrf)
         return search_view(request, question, module, with_answer=True)
+
+    @app.get("/answer")
+    def answer_page(request: Request, view: str = ""):
+        user = current(request)
+        if not user:
+            return redirect("/login")
+        with closing(library(user)) as conn:
+            saved = remembered_page(conn, "answer", view)
+            if saved is None:
+                return redirect("/")
+            question, module = saved["question"], saved["module"]
+            filters = LectureFilters.read(saved["filters"])
+            hits = []
+            for chunk_id in saved["hits"]:
+                hit = conn.execute(
+                    "SELECT id, document_id, page_number, content FROM chunks WHERE id=?",
+                    (chunk_id,),
+                ).fetchone()
+                if hit is None:
+                    return redirect(
+                        "/search", question=question, module=module, **filters.params()
+                    )
+                hits.append(hit)
+            answer = saved["answer"]
+            return render(
+                request,
+                conn,
+                user,
+                module,
+                question,
+                hits,
+                no_confident_match=saved["no_confident_match"],
+                answer=Answer(**answer) if answer else None,
+                filters=filters,
+            )
 
     def search_view(request, question, module, *, with_answer=False):
         user = current(request)
@@ -456,33 +718,66 @@ def create_app(database: Path = Path("lectures.db"), *, background_indexing=True
                         status=404,
                     )
                 module_id = row["id"]
-            if not question.strip():
+            question = question.strip()
+            if not 1 <= len(question) <= 1000:
                 return render(
                     request,
                     conn,
                     user,
                     module,
                     question,
-                    message="Enter a question.",
+                    message="Enter a question of up to 1,000 characters.",
                     status=400,
                 )
-            hits = search_passages(conn, module_id, question)
+            try:
+                filters = LectureFilters.read(request.query_params)
+            except ValueError:
+                return render(
+                    request,
+                    conn,
+                    user,
+                    module,
+                    question,
+                    message="Choose a valid lecture, file type, and date range.",
+                    status=400,
+                )
+            options = {"filters": filters} if filters.params() else {}
+            hits = search_passages(conn, module_id, question, **options)
+            if not with_answer:
+                record_search(
+                    conn, question, search_parameters(question, module, filters)
+                )
+            scope, params = filters.scope(module_id)
             has_passages = (
                 bool(hits)
                 or conn.execute(
-                    """SELECT 1 FROM chunks c JOIN documents d ON d.id = c.document_id
-                   WHERE (? IS NULL OR d.module_id = ?) LIMIT 1""",
-                    (module_id, module_id),
+                    f"SELECT 1 FROM chunks c JOIN documents d ON d.id=c.document_id WHERE {scope} LIMIT 1",
+                    params,
                 ).fetchone()
                 is not None
             )
-            answer = None
-            answer_message = ""
-            if with_answer and hits:
-                try:
-                    answer = generate_answer(question, hits)
-                except LocalAnswerUnavailable as exc:
-                    answer_message = str(exc)
+            if with_answer:
+                answer = None
+                if hits:
+                    try:
+                        answer = generate_answer(question, hits)
+                    except LocalAnswerUnavailable:
+                        answer = excerpt_from_best_match(hits)
+                view = remember_page(
+                    conn,
+                    "answer",
+                    {
+                        "question": question,
+                        "module": module,
+                        "filters": {
+                            key: str(value) for key, value in filters.params().items()
+                        },
+                        "hits": [hit["id"] for hit in hits],
+                        "no_confident_match": has_passages and not hits,
+                        "answer": asdict(answer) if answer else None,
+                    },
+                )
+                return redirect("/answer", view=view)
             return render(
                 request,
                 conn,
@@ -491,8 +786,7 @@ def create_app(database: Path = Path("lectures.db"), *, background_indexing=True
                 question,
                 hits,
                 no_confident_match=has_passages and not hits,
-                answer=answer,
-                answer_message=answer_message,
+                filters=filters,
             )
 
     def read_upload(material):
@@ -511,7 +805,7 @@ def create_app(database: Path = Path("lectures.db"), *, background_indexing=True
         return filename, data
 
     def decode_material(filename, data, ocr, handwritten):
-        slide_titles = {}
+        slide_titles, timestamps = {}, {}
         report = OCRReport()
         try:
             unit, pages = extract_material(
@@ -521,6 +815,7 @@ def create_app(database: Path = Path("lectures.db"), *, background_indexing=True
                 slide_titles=slide_titles,
                 ocr_report=report,
                 handwritten=handwritten,
+                timestamps=timestamps,
             )
         except PDFPageLimitError as exc:
             raise HTTPException(413, str(exc)) from exc
@@ -533,9 +828,20 @@ def create_app(database: Path = Path("lectures.db"), *, background_indexing=True
                 "Attachment stored without indexing (%s)", type(exc).__name__
             )
             unit, pages = "File", []
-        return unit, pages, slide_titles if unit == "Slide" else None, report
+        return (
+            unit,
+            pages,
+            slide_titles if unit == "Slide" else None,
+            report,
+            timestamps,
+        )
 
-    def record_import(conn, doc_id, pages, report):
+    def record_import(conn, doc_id, pages, report, timestamps):
+        conn.executemany(
+            """INSERT INTO media_timestamps(document_id,position,seconds)
+                VALUES(?,?,?) ON CONFLICT(document_id,position) DO UPDATE SET seconds=excluded.seconds""",
+            [(doc_id, position, seconds) for position, seconds in timestamps.items()],
+        )
         conn.execute(
             """INSERT INTO ingestion_info VALUES (?, ?, ?, ?)
                ON CONFLICT(document_id) DO UPDATE SET
@@ -548,7 +854,7 @@ def create_app(database: Path = Path("lectures.db"), *, background_indexing=True
 
     def save_material(conn, module_id, material, title, ocr, handwritten):
         filename, data = read_upload(material)
-        unit, pages, headings, report = decode_material(
+        unit, pages, headings, report, timestamps = decode_material(
             filename, data, ocr, handwritten
         )
         default_title = Path(filename).stem.strip() or filename
@@ -577,7 +883,7 @@ def create_app(database: Path = Path("lectures.db"), *, background_indexing=True
                 conn.execute(
                     "UPDATE documents SET page_count=? WHERE id=?", (len(pages), doc_id)
                 )
-            record_import(conn, doc_id, pages, report)
+            record_import(conn, doc_id, pages, report, timestamps)
 
     @app.get("/index-progress")
     def index_progress(request: Request, module: str = ""):
@@ -644,13 +950,13 @@ def create_app(database: Path = Path("lectures.db"), *, background_indexing=True
                 message = " ".join(errors)
                 if len(material) > 1:
                     message = f"Imported {imported} of {len(material)} files. {message}"
+                if imported:
+                    notice = remember_page(
+                        conn, "import", {"module": module, "message": message}
+                    )
+                    return redirect("/", module=module, notice=notice)
                 return render(
-                    request,
-                    conn,
-                    user,
-                    module,
-                    message=message,
-                    status=200 if imported else failure_status,
+                    request, conn, user, module, message=message, status=failure_status
                 )
         return redirect("/", module=module)
 
@@ -728,7 +1034,7 @@ def create_app(database: Path = Path("lectures.db"), *, background_indexing=True
                 if material
                 else (source["filename"], source["original"])
             )
-            unit, pages, headings, report = decode_material(
+            unit, pages, headings, report, timestamps = decode_material(
                 filename, data, ocr, handwritten
             )
             digest = hashlib.sha256(data).hexdigest()
@@ -762,7 +1068,10 @@ def create_app(database: Path = Path("lectures.db"), *, background_indexing=True
                     conn.execute(
                         "DELETE FROM ingestion_info WHERE document_id=?", (doc_id,)
                     )
-                    record_import(conn, doc_id, pages, report)
+                    conn.execute(
+                        "DELETE FROM media_timestamps WHERE document_id=?", (doc_id,)
+                    )
+                    record_import(conn, doc_id, pages, report, timestamps)
             except sqlite3.IntegrityError:
                 return render(
                     request,
@@ -774,23 +1083,46 @@ def create_app(database: Path = Path("lectures.db"), *, background_indexing=True
                 )
         return redirect("/", module=source["code"])
 
+    def preview_match(conn, doc_id, position, match, question):
+        if match is None:
+            return (), ""
+        hit = conn.execute(
+            "SELECT content FROM chunks WHERE id=? AND document_id=? AND page_number=?",
+            (match, doc_id, position),
+        ).fetchone()
+        if hit is None:
+            return (), ""
+        return keyword_terms(expand_query(question[:1000])), hit["content"]
+
     @app.get("/files/{doc_id}/pages/{page_number}")
-    def preview_pdf_page(request: Request, doc_id: int, page_number: int):
+    def preview_pdf_page(
+        request: Request,
+        doc_id: int,
+        page_number: int,
+        match: int | None = None,
+        q: str = "",
+    ):
         user = current(request)
         if not user:
             return redirect("/login")
         with closing(library(user)) as conn:
             row = conn.execute(
-                "SELECT original FROM materials WHERE document_id = ? AND unit = 'Page'",
+                """SELECT m.original, i.mode FROM materials m
+                LEFT JOIN ingestion_info i ON i.document_id=m.document_id
+                WHERE m.document_id=? AND m.unit='Page'""",
                 (doc_id,),
             ).fetchone()
+            words, passage = preview_match(conn, doc_id, page_number, match, q)
         if row is None:
             raise HTTPException(404, "PDF page unavailable.")
         try:
             with pymupdf.open(stream=row["original"], filetype="pdf") as pdf:
                 if not pdf.is_pdf or not 1 <= page_number <= len(pdf):
                     raise HTTPException(404, "PDF page unavailable.")
-                png = page_image(pdf[page_number - 1])
+                page = pdf[page_number - 1]
+                if words or passage:
+                    highlight_page(page, words, passage, ocr=row["mode"] == "printed")
+                png = page_image(page)
         except (pymupdf.FileDataError, ValueError, RuntimeError) as exc:
             raise HTTPException(404, "PDF page unavailable.") from exc
         return Response(
@@ -800,7 +1132,13 @@ def create_app(database: Path = Path("lectures.db"), *, background_indexing=True
         )
 
     @app.get("/files/{doc_id}/slides/{slide_number}")
-    def preview_powerpoint_slide(request: Request, doc_id: int, slide_number: int):
+    def preview_powerpoint_slide(
+        request: Request,
+        doc_id: int,
+        slide_number: int,
+        match: int | None = None,
+        q: str = "",
+    ):
         user = current(request)
         if not user:
             return redirect("/login")
@@ -810,6 +1148,7 @@ def create_app(database: Path = Path("lectures.db"), *, background_indexing=True
                    ON document_id = id WHERE id = ? AND unit = 'Slide'""",
                 (doc_id,),
             ).fetchone()
+            words, passage = preview_match(conn, doc_id, slide_number, match, q)
         if row is None or Path(row["filename"]).suffix.lower() != ".pptx":
             raise HTTPException(404, "Slide unavailable.")
 
@@ -818,10 +1157,53 @@ def create_app(database: Path = Path("lectures.db"), *, background_indexing=True
             raise HTTPException(404, "Slide unavailable.")
 
         headers = {"Cache-Control": "private, no-store"}
-        image = powerpoint_slide_image(row["original"], slide_number)
+        options = {"words": words, "passage": passage} if words or passage else {}
+        image = powerpoint_slide_image(row["original"], slide_number, **options)
         if image is not None:
             return Response(image, media_type="image/png", headers=headers)
         return JSONResponse({"text": slides[slide_number - 1][1]}, headers=headers)
+
+    @app.get("/files/{doc_id}/media")
+    def play_recording(request: Request, doc_id: int):
+        user = current(request)
+        if not user:
+            return redirect("/login")
+        with closing(library(user)) as conn, conn:
+            conn.execute("BEGIN")
+            row = conn.execute(
+                """SELECT d.filename, length(m.original) AS size FROM documents d
+                   JOIN materials m ON m.document_id=d.id WHERE d.id=? AND m.unit='Segment'""",
+                (doc_id,),
+            ).fetchone()
+            content_type = media_type(row["filename"]) if row else None
+            if not content_type:
+                raise HTTPException(404, "Recording unavailable.")
+            size = row["size"]
+            headers = {
+                "Accept-Ranges": "bytes",
+                "Cache-Control": "private, no-store",
+                "X-Content-Type-Options": "nosniff",
+            }
+            range_header = request.headers.get("range")
+            try:
+                start, end = media_range(range_header, size)
+            except ValueError:
+                return Response(
+                    status_code=416,
+                    headers={**headers, "Content-Range": f"bytes */{size}"},
+                )
+            data = conn.execute(
+                "SELECT substr(original,?,?) FROM materials WHERE document_id=?",
+                (start + 1, end - start + 1, doc_id),
+            ).fetchone()[0]
+        if range_header:
+            headers["Content-Range"] = f"bytes {start}-{end}/{size}"
+        return Response(
+            data,
+            status_code=206 if range_header else 200,
+            media_type=content_type,
+            headers=headers,
+        )
 
     @app.get("/files/{doc_id}")
     def download(request: Request, doc_id: int):
