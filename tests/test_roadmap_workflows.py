@@ -205,7 +205,10 @@ def test_verified_answer_renders_only_support_from_the_selected_scope(
 
 
 def test_module_sidebar_is_shared_across_signed_in_pages(client):
-    assert 'aria-label="Module navigation"' not in client.get("/login").text
+    login = client.get("/login").text
+    assert 'aria-label="Module navigation"' not in login
+    assert '<a class="skip-link" href="#main-content">' in login
+    assert '<main id="main-content" tabindex="-1"' in login
     signup(client)
     post(client, "/modules", code="DSA", name="Algorithms")
     upload(client, "notes.txt", b"A queue serves the oldest entry first.")
@@ -214,10 +217,13 @@ def test_module_sidebar_is_shared_across_signed_in_pages(client):
         "/",
         "/study",
         "/settings",
+        "/profile",
         "/search?question=queue",
         "/study/related/1",
     ):
         html = client.get(path).text
+        assert html.count('<a class="skip-link" href="#main-content">') == 1
+        assert html.count('<main id="main-content" tabindex="-1"') == 1
         assert html.count('aria-label="Module navigation"') == 1
         assert "Algorithms" in html
         assert 'id="new-module-button"' in html

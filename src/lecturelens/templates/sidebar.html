@@ -22,7 +22,7 @@
           {{ icon('folder') }}
           <span class="min-w-0">
             <span class="block break-words">{{ item.name }}</span>
-            <span class="mt-0.5 block break-words text-xs text-slate-500 dark:text-zinc-400">{{ item.code }}</span>
+            <span class="mt-0.5 block break-words text-xs {{ 'text-slate-600' if active and item.id == active.id else 'text-slate-500' }} dark:text-zinc-400">{{ item.code }}</span>
           </span>
         </a>
       {% endfor %}

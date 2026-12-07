@@ -2,7 +2,7 @@
 {% from "ui.html" import field, label, primary, secondary, icon %}
 {% block title %}{{ 'Create account' if signup else 'Sign in' }}{% endblock %}
 {% block content %}
-<main class="flex min-h-[calc(100dvh-4rem)] items-start justify-center bg-[radial-gradient(ellipse_at_top,_var(--tw-gradient-stops))] from-indigo-100/70 to-transparent px-4 py-12 sm:py-24 dark:from-indigo-950/50">
+<main id="main-content" tabindex="-1" class="flex min-h-[calc(100dvh-4rem)] items-start justify-center bg-[radial-gradient(ellipse_at_top,_var(--tw-gradient-stops))] from-indigo-100/70 to-transparent px-4 py-12 sm:py-24 dark:from-indigo-950/50">
   <section class="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-6 shadow-sm sm:p-9 dark:border-zinc-800 dark:bg-zinc-900">
     <div class="mb-6 grid size-11 place-items-center rounded-2xl bg-indigo-50 text-indigo-700 dark:bg-indigo-500/15 dark:text-indigo-300">{{ icon('lock', 'size-5') }}</div>
     <h1 class="font-editorial text-4xl tracking-tight">{{ 'Create account' if signup else 'Sign in' }}</h1>
