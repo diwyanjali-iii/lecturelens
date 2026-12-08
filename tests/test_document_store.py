@@ -1,3 +1,5 @@
+# Covers document persistence, module-scoped deduplication, failed writes, and OCR backfill.
+
 import sqlite3
 from contextlib import closing
 
@@ -56,6 +58,7 @@ def test_duplicate_content_is_scoped_to_one_module(database, lecture):
     assert get_document_passages(database, other)[0]["filename"] == "copy.pdf"
 
 
+# An import failure must leave the caller’s existing data intact.
 def test_failed_chunk_insert_rolls_back_only_this_import(database, lecture):
     database.execute(
         """
@@ -73,6 +76,7 @@ def test_failed_chunk_insert_rolls_back_only_this_import(database, lecture):
     assert database.execute("SELECT name FROM modules WHERE id = 1").fetchone()[0] == "Pending change"
 
 
+# Adding OCR text to an existing file should keep already indexed passages.
 def test_ocr_backfills_existing_lecture_without_replacing_passages(database, lecture, monkeypatch):
     from lecturelens.services import document_store
 

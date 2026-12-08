@@ -1,9 +1,11 @@
+{# Settings for the library’s embedding model and for downloading or restoring a backup. -#}
 {% extends "base.html" %}
 {% from "ui.html" import field, label, primary, secondary %}
 {% block title %}Settings{% endblock %}
 {% block content %}
 <main id="main-content" tabindex="-1" class="mx-auto w-full min-w-0 max-w-2xl space-y-6 p-6">
   <h1 class="text-3xl font-semibold tracking-tight">Settings</h1>
+  {# Expose errors as focused alerts and successful changes as status messages. -#}
   {% if message %}
     <p class="rounded-xl border border-slate-200 bg-white p-3 text-sm dark:border-zinc-800 dark:bg-zinc-900" {% if status >= 400 %}role="alert" tabindex="-1" autofocus{% else %}role="status"{% endif %}>{{ message }}</p>
   {% endif %}
@@ -24,6 +26,7 @@
     <h2 id="backup-heading" class="text-lg font-semibold">Library backup</h2>
     <p class="text-sm text-slate-600 dark:text-zinc-300">A backup includes your modules, original files, and saved passages.</p>
     <a href="/settings/backup" class="{{ secondary }}">Download backup</a>
+    {# Send the selected ZIP as a multipart upload for server-side validation. -#}
     <form action="/settings/restore" method="post" enctype="multipart/form-data" class="space-y-3">
       <input type="hidden" name="csrf" value="{{ csrf }}">
       <label class="{{ label }}" for="backup">Choose a LectureLens backup to merge into this library</label>

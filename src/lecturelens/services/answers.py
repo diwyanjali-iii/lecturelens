@@ -10,6 +10,7 @@ from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_ope
 
 DEFAULT_MODEL = "qwen2.5:0.5b"
 _MAX_RESPONSE = 64 * 1024
+# Require numbered citations and cap the local model response at three excerpts.
 _SCHEMA = {
     "type": "object",
     "properties": {
@@ -59,6 +60,7 @@ def verify_claims(proposal, passages) -> Answer:
     lines = proposal.get("claims") if isinstance(proposal, dict) else None
     if not isinstance(lines, list):
         return Answer((), 1)
+    # Validate citation positions and wording before displaying any model excerpt.
     verified = []
     rejected = max(0, len(lines) - 3)
     for item in lines[:3]:
@@ -117,6 +119,7 @@ def generate_answer(question, passages) -> Answer:
             },
         ],
     }
+    # Send only the prepared request to the local Ollama endpoint.
     request = Request(
         "http://127.0.0.1:11434/api/chat",
         data=json.dumps(payload).encode(),

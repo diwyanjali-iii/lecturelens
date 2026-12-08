@@ -1,5 +1,7 @@
+{# Reusable preview and note controls linked to specific source positions. -#}
 {% from "ui.html" import dialog_header, field, icon, label, primary, secondary %}
 
+{# Pass the cited file and position to the browser script through data attributes. -#}
 {% macro open_source(source, position, match=none, question='') -%}
   {% set pdf = source.unit == 'Page' and source.filename.lower().endswith('.pdf') %}
   {% set slide = source.unit == 'Slide' and source.filename.lower().endswith('.pptx') %}
@@ -14,6 +16,7 @@
   {% endif %}
 {%- endmacro %}
 
+{# Carry the source hash and current note so edits stay tied to the cited version. -#}
 {% macro note_button(document, position, item, hash) -%}
   <button type="button" class="{{ secondary }}" data-open-dialog="study-note"
           data-note-document="{{ document.id }}" data-note-position="{{ position }}"
@@ -29,6 +32,7 @@
     {{ dialog_header('citation-page-title', 'Cited source') }}
     <p id="citation-page-file" class="mb-3 break-words text-sm text-slate-500 dark:text-zinc-400"></p>
     <p id="citation-page-status" class="mb-3 text-sm text-slate-700 dark:text-zinc-300" role="status"></p>
+    {# Offer readable text in the same dialog as the graphical source preview. -#}
     <details id="citation-source-text" class="mb-3 rounded-lg border border-slate-200 p-3 dark:border-zinc-800" hidden>
       <summary class="cursor-pointer text-sm font-semibold">Read source text</summary>
       <p id="citation-text-status" class="mt-2 text-sm" role="status"></p>

@@ -1,3 +1,4 @@
+# Exclude local environments, generated data, and user libraries from source control.
 .venv/
 .idea/
 __pycache__/

@@ -1,3 +1,4 @@
+{# Related pages and slides shown with the same citation viewer as search results. -#}
 {% extends "base.html" %}
 {% from "source_controls.html" import open_source, viewers %}
 {% block title %}Related slides and pages{% endblock %}
@@ -15,6 +16,7 @@
   {% endfor %}
 </main>
 {% endblock %}
+{# Reuse search’s page and slide preview dialogs for related sources. -#}
 {% block dialogs %}
 {{ viewers(csrf) }}
 {% endblock %}

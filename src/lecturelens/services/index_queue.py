@@ -11,6 +11,7 @@ from lecturelens.services.search import index_document_batch
 LOGGER = logging.getLogger(__name__)
 
 
+# Store per-document queue state and OCR review counts separately from extracted text.
 def init_ingestion(conn):
     conn.execute("""
         CREATE TABLE IF NOT EXISTS index_jobs (
@@ -45,6 +46,7 @@ def process_one(conn):
     ):
         return False
     with conn:
+        # Reserve the write before selecting work so two workers cannot claim the same batch.
         conn.execute("BEGIN IMMEDIATE")
         job = conn.execute(
             "SELECT document_id FROM index_jobs WHERE failed = 0 ORDER BY document_id LIMIT 1"
@@ -68,6 +70,7 @@ def process_one(conn):
 def run_worker(account_root, stop):
     while not stop.is_set():
         did_work = False
+        # Process the databases for individual libraries and skip the account registry.
         for path in account_root.glob("*.db"):
             if stop.is_set():
                 return

@@ -1,3 +1,5 @@
+# Reads PDF text and runs optional local OCR on image-only pages.
+
 import os
 import unicodedata
 from dataclasses import dataclass, field
@@ -30,6 +32,7 @@ class OCRSetupError(ValueError):
     """A requested OCR model or language file is missing."""
 
 
+# Record image-only pages and recognition warnings for the lecture panel.
 @dataclass
 class OCRReport:
     scanned: list[int] = field(default_factory=list)
@@ -37,6 +40,7 @@ class OCRReport:
     mode: str = "off"
 
 
+# Normalize recognized text and remove control characters before it enters search.
 def clean_ocr(text):
     text = unicodedata.normalize("NFKC", text)
     return "".join(
@@ -79,6 +83,7 @@ def extract_pdf_pages(
             raise PDFPageLimitError(document.page_count, max_pages)
         for page_number, page in enumerate(document, start=1):
             text = page.get_text().strip()
+            # Run optional OCR only when the page has images and no embedded text.
             if not text and page.get_image_info():
                 if report is not None:
                     report.scanned.append(page_number)

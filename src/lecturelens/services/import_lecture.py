@@ -28,6 +28,7 @@ def main(argv=None):
     try:
         with closing(get_connection(args.database)) as conn:
             init_db(conn)
+            # Create the module and import the PDF together so a failed import can roll back.
             with conn:
                 conn.execute(
                     "INSERT INTO modules (code, name) VALUES (?, ?) ON CONFLICT(code) DO NOTHING",

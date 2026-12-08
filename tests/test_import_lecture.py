@@ -1,3 +1,5 @@
+# Tests the PDF import command with temporary libraries and generated PDFs.
+
 from contextlib import closing
 
 import pymupdf
@@ -24,6 +26,7 @@ def test_import_command_creates_module_and_reuses_document(tmp_path, capsys):
         assert conn.execute("SELECT COUNT(*) FROM chunks").fetchone()[0] == 1
 
 
+# A failed PDF import should leave no newly created module behind.
 def test_invalid_pdf_leaves_no_new_module(tmp_path):
     pdf = tmp_path / "broken.pdf"
     pdf.write_bytes(b"")

@@ -1,3 +1,4 @@
+{# Browser behavior shared by the citation viewer, personal notes, and citation copying. -#}
 <script>
   (() => {
     const viewer = document.getElementById("citation-page");
@@ -21,6 +22,7 @@
           : extracted ? "Source text available below." : "No extracted text is available for this source.";
       }
 
+      // Fetch readable source text only when its disclosure is opened.
       sourceText.addEventListener("toggle", async () => {
         if (sourceText.hidden || !sourceText.open || textRequested || !textUrl) return;
         const {signal} = pending;
@@ -39,6 +41,7 @@
         }
       });
 
+      // Cancel pending requests and release media when the dialog closes or changes source.
       function clearPreview() {
         pending?.abort();
         image.hidden = true;
@@ -65,6 +68,7 @@
       viewer.addEventListener("close", () => {
         if (!viewer.open) clearPreview();
       });
+      // Choose a page, slide, or recording from the activated citation control.
       document.querySelectorAll("[data-citation-url], [data-media-url]").forEach(button => {
         button.addEventListener("click", async () => {
           clearPreview();
@@ -80,6 +84,7 @@
             download.href = data.mediaDownload;
             download.hidden = false;
             player.hidden = false;
+            // Seek once the player knows the duration of the recording.
             player.addEventListener("loadedmetadata", () => {
               const start = Number(data.mediaStart);
               if (Number.isFinite(player.duration) && start < player.duration) player.currentTime = start;
@@ -128,6 +133,7 @@
       viewer.querySelector("[data-close-dialog]").addEventListener("click", () => viewer.close());
     }
 
+    // Populate the note dialog from the cited result before opening it.
     const note = document.getElementById("study-note");
     if (note) {
       const form = note.querySelector("form");
@@ -148,6 +154,7 @@
       });
     }
 
+    // Copy a formatted citation and provide visible feedback if copying fails.
     document.querySelectorAll("[data-copy-citation]").forEach(button => {
       button.addEventListener("click", async () => {
         const status = button.closest("article").querySelector("[data-copy-status]");

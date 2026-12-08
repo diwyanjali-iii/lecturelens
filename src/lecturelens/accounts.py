@@ -17,6 +17,7 @@ _PASSWORDS = PasswordHasher()
 
 
 class Accounts:
+    # Keep account metadata in a separate database from each library.
     def __init__(self, root: Path):
         root.mkdir(mode=0o700, parents=True, exist_ok=True)
         self.root = root
@@ -87,6 +88,7 @@ class Accounts:
                 "SELECT id,salt,digest FROM users WHERE username=? COLLATE NOCASE",
                 (username,),
             ).fetchone()
+            # Run a password derivation even for a missing user to reduce timing differences.
             if not row:
                 self.digest(password, bytes(16))
                 return None
@@ -101,11 +103,13 @@ class Accounts:
                 if not secrets.compare_digest(self.digest(password, salt), digest):
                     return None
                 needs_upgrade = True
+            # Refresh legacy or outdated password hashes after successful verification.
             if needs_upgrade:
                 db.execute(
                     "UPDATE users SET salt=?,digest=? WHERE id=? AND digest=?",
                     (b"", _PASSWORDS.hash(password).encode(), user_id, digest),
                 )
+            # Give the browser the session token and store only its hash in SQLite.
             token = secrets.token_urlsafe(32)
             now = int(time.time())
             db.execute("DELETE FROM sessions WHERE expires<=?", (now,))
@@ -136,6 +140,7 @@ class Accounts:
                 (self.key(token), time.time()),
             ).fetchone()
 
+    # Load optional profile details separately from sign-in and session verification.
     def profile(self, user_id):
         with closing(sqlite3.connect(self.path)) as db:
             db.row_factory = sqlite3.Row

@@ -1,3 +1,4 @@
+{# Personal study page for saved searches, recent searches, bookmarks, and notes. -#}
 {% extends "base.html" %}
 {% from "ui.html" import icon, secondary %}
 {% from "source_controls.html" import open_source, note_button, viewers %}
@@ -6,6 +7,7 @@
 <main id="main-content" tabindex="-1" class="mx-auto w-full min-w-0 max-w-5xl space-y-6 px-4 py-7 sm:px-8">
   <header class="space-y-2">
     <h1 class="text-3xl font-semibold tracking-tight">My study space</h1>
+    {# Announce a completed study action after the page redirects. -#}
     {% if updated in ['note', 'search', 'history'] %}
       <p class="text-sm text-slate-700 dark:text-zinc-300" role="status">{{ {'note': 'Study entry updated.', 'search': 'Search saved.', 'history': 'Search history cleared.'}[updated] }}</p>
     {% endif %}

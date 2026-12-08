@@ -1,3 +1,5 @@
+# Creates the SQLite schema and maintains the vector and keyword indexes for each library.
+
 import sqlite3
 from pathlib import Path
 
@@ -10,12 +12,14 @@ def get_connection(db_path: str | Path) -> sqlite3.Connection:
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON;")
 
+    # Enable extension loading only while registering the SQLite vector extension.
     conn.enable_load_extension(True)
     sqlite_vec.load(conn)
     conn.enable_load_extension(False)
     return conn
 
 
+# Relate each module to its documents and each document to its cited passages.
 def init_db(conn: sqlite3.Connection) -> None:
     """Create all relational tables and the sqlite-vec virtual table."""
     conn.execute("""
@@ -113,5 +117,6 @@ def init_search_index(conn: sqlite3.Connection) -> None:
             DELETE FROM vec_chunks WHERE chunk_id = old.id;
         END
     """)
+    # Backfill keyword search for passages that existed before the FTS index was created.
     conn.execute("INSERT INTO passage_fts(passage_fts) VALUES('rebuild')")
     conn.execute("INSERT INTO search_settings VALUES('fts', '1')")

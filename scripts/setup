@@ -1,6 +1,7 @@
 #!/usr/bin/env sh
 set -eu
 
+# Resolve paths from the project directory and reuse an existing uv installation when available.
 cd "$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)"
 if command -v uv >/dev/null 2>&1; then
     uv_cli=$(command -v uv)
@@ -12,6 +13,7 @@ else
     fi
 fi
 
+# Install the locked Python environment and cache the search models before launching the server.
 "$uv_cli" sync --locked --python 3.12
 "$uv_cli" run --locked python - <<'PY'
 from sentence_transformers import CrossEncoder, SentenceTransformer

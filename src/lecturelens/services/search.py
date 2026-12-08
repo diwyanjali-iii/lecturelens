@@ -114,6 +114,7 @@ def keyword_query(question: str) -> str:
     return " OR ".join(f'"{word}"' for word in keyword_terms(question))
 
 
+# Blend keyword and vector candidates by position in their respective ranked lists.
 def reciprocal_rank_fusion(*ranked_ids: list[int]) -> list[int]:
     scores: dict[int, float] = {}
     for ids in ranked_ids:
@@ -154,6 +155,7 @@ def _index_transaction(conn):
             conn.commit()
 
 
+# Rebuild passages from stored slides once to add headings for older libraries.
 def _migrate_slides(conn, has_materials):
     if (
         not has_materials
@@ -226,6 +228,7 @@ def _prepare_vectors(conn, fields, passages, scope, params, max_chunks=-1):
     index_key = conn.execute(
         "SELECT value FROM search_settings WHERE key = 'embedding'"
     ).fetchone()
+    # Clear stale vectors when the embedding model or input format changes.
     if index_key is None or index_key["value"] != model_key:
         conn.execute("DELETE FROM vec_chunks")
         conn.execute(
@@ -288,6 +291,7 @@ def _candidates(conn, module_id, question, limit, filters):
             (vector, *params, limit),
         ).fetchall()
 
+        # Run full-text matching over the same filtered passages used by vector search.
         keyword = []
         query = keyword_query(question)
         if query:
@@ -332,6 +336,7 @@ def search_passages(
     if not rows:
         return []
 
+    # Use the cached cross-encoder when available and apply the corresponding relevance cutoff.
     reranker = _reranker()
     if reranker is not None:
         from torch.nn import Identity

@@ -1,3 +1,4 @@
+{# Main search workspace with results, citation controls, and the selected module’s lecture panel. -#}
 {% extends "base.html" %}
 {% from "ui.html" import icon, field, label, primary, secondary, dialog_header %}
 {% from "source_controls.html" import open_source, note_button, viewers %}
@@ -35,6 +36,7 @@
         <p class="mt-5 rounded-xl border border-rose-200 bg-rose-50 p-3.5 text-sm text-rose-800 dark:border-rose-900 dark:bg-rose-950 dark:text-rose-200" role="alert" tabindex="-1" autofocus>{{ message }}</p>
       {% endif %}
 
+      {# Show a prompt when the user has yet to search and a results panel after submission. -#}
       {% if results is none %}
         <section class="relative grid flex-1 place-items-center overflow-hidden py-14 text-center sm:py-20" aria-labelledby="workspace-heading">
           <div aria-hidden="true" class="pointer-events-none absolute inset-x-0 top-0 h-80 bg-[radial-gradient(ellipse_at_top,_var(--tw-gradient-stops))] from-indigo-100/65 to-transparent dark:from-indigo-950/45"></div>
@@ -85,6 +87,7 @@
               {% endif %}
             </div>
           </div>
+          {# Link the cited answer excerpts to their matching passage cards. -#}
           {% if answer %}
             <section class="rounded-2xl border border-slate-200 bg-white p-4 dark:border-zinc-800 dark:bg-zinc-900" aria-label="Cited answer">
               <h3 class="font-semibold">Cited answer</h3>
@@ -143,6 +146,7 @@
                   </div>
                   <p class="mt-1 break-words text-xs text-slate-600 dark:text-zinc-400" data-copy-status role="status"></p>
                 </div>
+                {# Lazy-load the in-card PDF image and keep the full viewer available. -#}
                 {% if pdf_page_url %}
                   <details class="source-preview group mt-3 min-w-0" name="search-source">
                     <summary class="inline-flex cursor-pointer items-center gap-2 rounded-lg bg-slate-100 px-3 py-2 text-sm font-medium text-indigo-700 hover:bg-indigo-50 dark:bg-zinc-800 dark:text-indigo-300 dark:hover:bg-indigo-950">
@@ -163,6 +167,7 @@
       {% endif %}
 
       {% if modules %}
+        {# Submit questions and filters as URL parameters so a result can be reopened. -#}
         <form action="/search" class="search-composer mt-2 pb-2 md:sticky md:bottom-0 md:z-10">
           <div class="rounded-2xl border border-slate-200 bg-white p-2.5 shadow-lg shadow-slate-900/5 focus-within:border-indigo-400 focus-within:ring-2 focus-within:ring-indigo-500/15 dark:border-zinc-800 dark:bg-zinc-900 dark:shadow-black/25">
             <label class="sr-only" for="question">Your question</label>
@@ -268,6 +273,7 @@
   </aside>
 {% endblock %}
 
+{# Render upload, rename, replacement, and removal dialogs for the selected module. -#}
 {% block dialogs %}
 {% set dialog_class = "m-auto max-h-[90dvh] w-[calc(100%-2rem)] max-w-md rounded-2xl border border-slate-200 bg-white p-5 text-slate-900 shadow-xl backdrop:bg-slate-950/45 sm:p-6 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-100" %}
 {% if results %}{{ viewers(csrf, true) }}{% endif %}
@@ -350,6 +356,7 @@
 {% block scripts %}
 {% include "source_preview_script.html" %}
 <script>
+  // Fill each shared lecture dialog using the control that opened it.
   document.querySelectorAll("[data-open-dialog]:not([data-note-document], [data-citation-url])").forEach(button => {
     button.addEventListener("click", () => {
       const dialog = document.getElementById(button.dataset.openDialog);
@@ -387,6 +394,7 @@
   }
 
   {% if active and docs %}
+  // Poll the selected module for progress while the server indexes its lectures.
   async function updateIndexProgress() {
     try {
       const params = new URLSearchParams({module: {{ active.code | tojson }}});
@@ -408,6 +416,7 @@
   updateIndexProgress();
   {% endif %}
 
+  // Submit a starter question through the same form as a typed question.
   const questionInput = document.getElementById("question");
   document.querySelectorAll("[data-question]").forEach(button => {
     button.addEventListener("click", () => {
@@ -416,6 +425,7 @@
     });
   });
 
+  // Summarize the selected files before a batch upload.
   const lectureFile = document.getElementById("lecture-file");
   if (lectureFile) {
     lectureFile.addEventListener("change", () => {

@@ -1,3 +1,4 @@
+# Run LectureLens lint, tests, and sample citation checks for pushes and pull requests.
 name: LectureLens checks
 
 on:
@@ -22,6 +23,7 @@ jobs:
       - run: uv sync --locked --python 3.12
       - run: uv run --locked ruff check src tests
       - run: uv run --locked pytest -q
+      # Load the public models before switching the citation evaluation to offline mode.
       - name: Cache public search models
         run: uv run --locked python -c 'from sentence_transformers import SentenceTransformer, CrossEncoder; SentenceTransformer("sentence-transformers/all-MiniLM-L6-v2"); CrossEncoder("cross-encoder/ms-marco-MiniLM-L6-v2")'
       - name: Evaluate citations within modules and across the library

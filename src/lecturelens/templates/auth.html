@@ -1,3 +1,4 @@
+{# Shared sign-up and sign-in page with a password visibility toggle. -#}
 {% extends "base.html" %}
 {% from "ui.html" import field, label, primary, secondary, icon %}
 {% block title %}{{ 'Create account' if signup else 'Sign in' }}{% endblock %}
@@ -9,9 +10,11 @@
     <p class="mt-2 text-sm leading-6 text-slate-600 dark:text-zinc-400">
       {{ 'Create a local library for your modules and lectures.' if signup else 'Open your local lecture library.' }}
     </p>
+    {# Focus the server’s error message when a submission fails. -#}
     {% if message %}
       <p class="mt-4 rounded-xl border border-rose-200 bg-rose-50 p-3 text-sm text-rose-800 dark:border-rose-900 dark:bg-rose-950 dark:text-rose-200" role="alert" tabindex="-1" autofocus>{{ message }}</p>
     {% endif %}
+    {# Use the same form for both account actions while preserving the entered username. -#}
     <form method="post" action="{{ '/signup' if signup else '/login' }}" class="mt-6 space-y-4">
       <input type="hidden" name="csrf" value="{{ csrf }}">
       <div>
@@ -50,6 +53,7 @@
     const toggle = document.getElementById("toggle-password");
     const label = toggle.querySelector("span");
 
+    // Keep the visual label and accessible name in sync with password visibility.
     toggle.addEventListener("click", () => {
       const show = password.type === "password";
       password.type = show ? "text" : "password";

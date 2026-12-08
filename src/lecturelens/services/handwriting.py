@@ -2,13 +2,14 @@
 
 from dataclasses import dataclass
 from functools import lru_cache
-from math import exp, log
 from statistics import median
 
 import numpy as np
 from PIL import Image, ImageFilter, ImageOps
 from scipy import ndimage
 from scipy.signal import find_peaks
+
+from lecturelens.services.handwriting_layout import ordered_regions
 
 MODEL = "microsoft/trocr-base-handwritten"
 MAX_PAGE_EDGE = 1600
@@ -21,6 +22,7 @@ class HandwritingResult:
     needs_review: bool
 
 
+# Reuse the local TrOCR model across OCR requests in the same process.
 @lru_cache(maxsize=1)
 def handwriting_model():
     from transformers import TrOCRProcessor, VisionEncoderDecoderModel
@@ -43,6 +45,7 @@ def ink_strength(image):
     return np.maximum(0, np.asarray(background, dtype=np.int16) - gray)
 
 
+# Compare horizontal ink alignment before deciding how far to rotate the photo.
 def deskew_angle(strength):
     mask = Image.fromarray((strength >= 11).astype(np.uint8) * 255)
     mask.thumbnail((420, 420), Image.Resampling.BOX)
@@ -69,14 +72,6 @@ def deskew_angle(strength):
         ((alignment(90 + a), 90 + a) for a in angles), key=lambda pair: pair[0]
     )
     return (sideways[1], True) if sideways[0] > 1.3 * normal[0] else (normal[1], False)
-
-
-def spans(active, gap=0):
-    indices = np.flatnonzero(active)
-    if indices.size:
-        groups = np.split(indices, np.flatnonzero(np.diff(indices) > gap + 1) + 1)
-        return [(int(group[0]), int(group[-1]) + 1) for group in groups]
-    return []
 
 
 def rules(mask):
@@ -109,6 +104,7 @@ def line_images(strength):
     mask[:, :margin] = mask[:, -margin:] = False
     horizontal, vertical = rules(mask), rules(mask.T).T
     ink = mask & ~(horizontal | vertical)
+    # Group connected ink before filtering out marks that are unlikely to be glyphs.
     labels, count = ndimage.label(ink, structure=np.ones((3, 3), dtype=bool))
     sizes = np.bincount(labels.ravel(), minlength=count + 1)
     boxes = [
@@ -123,32 +119,26 @@ def line_images(strength):
     keep = np.zeros(count + 1, dtype=bool)
     keep[[index for index, _, _ in boxes]] = True
     body = keep[labels]
-    left = min(x.start for _, _, x in boxes)
-    right = max(x.stop for _, _, x in boxes)
-    body_width = right - left
     stroke_height = np.percentile([y.stop - y.start for _, y, _ in boxes], 75)
-    table = vertical.sum() > max(80, horizontal.sum() * 0.12)
-    columns = [(left, right)]
-    gutters = [
-        (a + left, b + left)
-        for a, b in spans(body[:, left:right].sum(axis=0) <= 2)
-        if a >= body_width * 0.23
-        and b <= body_width * 0.77
-        and b - a >= body_width * 0.035
-    ]
-    if gutters and not table:
-        start, end = max(gutters, key=lambda gap: gap[1] - gap[0])
-        total = body.sum()
-        if min(body[:, left:start].sum(), body[:, end:right].sum()) > total * 0.20:
-            columns = [(left, start), (end, right)]
-
+    # Plan reading order before grouping component centers into text lines.
+    regions, complex_layout, split_labels = ordered_regions(
+        body, horizontal, vertical, stroke_height
+    )
     lines = []
-    uncertain = table or len(columns) > 1 or hi < 24
+    uncertain = complex_layout or hi < 24
     gain = min(14, max(4, 215 / max(17, hi)))
     adjusted = 255 - np.clip((strength - max(3, threshold * 0.48)) * gain, 0, 255)
     adjusted[~ndimage.binary_dilation(body, iterations=2)] = 255
-    for x0, x1 in columns:
-        relevant = [(y, x) for _, y, x in boxes if x0 <= (x.start + x.stop) / 2 < x1]
+    # Find line centers from ink components, then crop each segment with a small margin.
+    for region in regions:
+        relevant = [
+            (y, x)
+            for _, y, x in boxes
+            if region.left <= (x.start + x.stop) / 2 < region.right
+            and region.top <= (y.start + y.stop) / 2 < region.bottom
+        ]
+        if not relevant:
+            continue
         centers = np.asarray([(y.start + y.stop) // 2 for y, _ in relevant], dtype=int)
         weights = np.sqrt([x.stop - x.start for _, x in relevant])
         votes = np.bincount(centers, weights=weights, minlength=height)
@@ -169,24 +159,43 @@ def line_images(strength):
                 )
                 if assignment == i and abs(center - peak) <= stroke_height * 1.35
             ]
-            if len(row) < 2:
-                continue
-            top = min(y.start for y, _ in row)
-            bottom = max(y.stop for y, _ in row)
-            edge = min(x.start for _, x in row)
-            far_edge = max(x.stop for _, x in row)
-            if far_edge - edge < (bottom - top) * 1.3:
-                continue
-            padding = max(3, round(stroke_height * 0.24))
-            crop = adjusted[
-                max(0, top - padding) : bottom + padding,
-                max(x0, edge - padding) : min(x1, far_edge + padding),
-            ]
-            lines.append(Image.fromarray(crop.astype(np.uint8)).convert("RGB"))
+            segments = [row]
+            if split_labels and row:
+                segments = [[]]
+                right = 0
+                for y, x in sorted(row, key=lambda box: box[1].start):
+                    if segments[-1] and x.start - right > max(
+                        stroke_height * 4, width * 0.08
+                    ):
+                        segments.append([])
+                    segments[-1].append((y, x))
+                    right = max(right, x.stop)
+            for segment in segments:
+                if len(segment) < 2:
+                    continue
+                top = min(y.start for y, _ in segment)
+                bottom = max(y.stop for y, _ in segment)
+                edge = min(x.start for _, x in segment)
+                far_edge = max(x.stop for _, x in segment)
+                if far_edge - edge < (bottom - top) * 1.3:
+                    continue
+                padding = max(3, round(stroke_height * 0.24))
+                crop = adjusted[
+                    max(region.top, top - padding) : min(
+                        region.bottom, bottom + padding
+                    ),
+                    max(region.left, edge - padding) : min(
+                        region.right, far_edge + padding
+                    ),
+                ]
+                lines.append(Image.fromarray(crop.astype(np.uint8)).convert("RGB"))
     return lines[:MAX_LINES], uncertain or len(lines) > MAX_LINES
 
 
 def read_lines(lines):
+    if not lines:
+        return []
+
     import torch
 
     processor, model = handwriting_model()
@@ -197,29 +206,34 @@ def read_lines(lines):
             output = model.generate(
                 inputs.pixel_values,
                 max_new_tokens=64,
+                num_beams=1,
+                use_cache=True,
                 return_dict_in_generate=True,
                 output_scores=True,
             )
-        decoded = processor.batch_decode(output.sequences, skip_special_tokens=True)
-        scores = model.compute_transition_scores(
-            output.sequences, output.scores, normalize_logits=True
-        ).exp()
-        for text, tokens, probabilities in zip(
-            decoded, output.sequences[:, 1:], scores, strict=True
-        ):
-            special = np.isin(tokens.tolist(), processor.tokenizer.all_special_ids)
-            confidence = probabilities[~torch.as_tensor(special)].tolist()
-            readings.append(
-                (
-                    text.strip(),
-                    exp(
-                        sum(log(max(value, 1e-8)) for value in confidence)
-                        / len(confidence)
-                    )
-                    if confidence
-                    else 0.0,
-                )
+            tokens = output.sequences[:, 1:]
+            # Compute just the selected token's probability. Avoid stacking a
+            # batch-by-time-by-vocabulary probability tensor.
+            log_probs = torch.stack(
+                [
+                    logits.gather(1, token[:, None]).squeeze(1)
+                    - logits.logsumexp(dim=1)
+                    for logits, token in zip(output.scores, tokens.T, strict=True)
+                ],
+                dim=1,
             )
+            special = torch.isin(
+                tokens, tokens.new_tensor(processor.tokenizer.all_special_ids)
+            )
+            count = (~special).sum(dim=1)
+            scores = (
+                log_probs.masked_fill(special, 0).sum(dim=1) / count.clamp_min(1)
+            ).exp()
+            scores = scores.masked_fill(count == 0, 0).tolist()
+        decoded = processor.batch_decode(output.sequences, skip_special_tokens=True)
+        readings.extend(
+            (text.strip(), score) for text, score in zip(decoded, scores, strict=True)
+        )
     return readings
 
 
@@ -229,6 +243,15 @@ def recognize_page(page):
     image = Image.frombytes("RGB", (pixmap.width, pixmap.height), pixmap.samples)
     strength = ink_strength(image)
     angle, sideways = deskew_angle(strength)
+    if angle and not sideways:
+        # Handwriting inside a straight printed grid can slant independently.
+        # Rotating the whole page would break the table or diagram boundaries.
+        dark = strength >= 20
+        if (
+            rules(dark.T).sum() > dark.shape[0] * 1.4
+            and rules(dark).sum() > dark.shape[1] * 1.4
+        ):
+            angle = 0
 
     def prepare(rotation):
         rotated = Image.fromarray(strength.astype(np.uint8)).rotate(
@@ -237,21 +260,23 @@ def recognize_page(page):
         return line_images(np.asarray(rotated, dtype=np.int16))
 
     lines, uncertain = prepare(angle)
+    # The ink projection cannot distinguish upright from upside down. Reuse
+    # the decoded sample from the winning orientation.
+    results = []
     if sideways:
         flipped, flipped_uncertain = prepare(angle + 180)
+        sample, flipped_sample = read_lines(lines[:4]), read_lines(flipped[:4])
 
-        # The ink projection cannot distinguish upright from upside down.
-        def confidence(crops):
-            return (
-                sum(score for text, score in read_lines(crops[:4]) if text)
-                / max(1, min(4, len(crops)))
-                if crops
-                else 0.0
+        def confidence(readings):
+            return sum(score for text, score in readings if text) / max(
+                1, len(readings)
             )
 
-        if confidence(flipped) > confidence(lines):
-            lines, uncertain = flipped, flipped_uncertain
-    results = read_lines(lines) if lines else []
+        if confidence(flipped_sample) > confidence(sample):
+            lines, uncertain, sample = flipped, flipped_uncertain, flipped_sample
+        results = sample
+    results += read_lines(lines[len(results) :]) if len(results) < len(lines) else []
+    # Keep stronger lines for indexing and flag uncertain pages for review.
     text = "\n".join(line for line, score in results if line and score >= 0.57)
     confidences = [score for line, score in results if line]
     warning = (

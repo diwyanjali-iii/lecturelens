@@ -1,3 +1,5 @@
+# Checks that passage creation keeps source positions and handles empty or invalid input.
+
 import pymupdf
 import pytest
 
@@ -15,6 +17,7 @@ def test_chunks_keep_their_pdf_page(tmp_path):
 
     chunks = chunk_pages(extract_pdf_pages(pdf_path), max_words=2)
 
+    # Each passage keeps the page number used by citations.
     assert chunks == [
         Chunk(1, 0, "one two"),
         Chunk(1, 1, "three four"),

@@ -1,3 +1,5 @@
+# Checks keyword and vector retrieval, reranking, and migrations using controlled results.
+
 from contextlib import closing
 from io import BytesIO
 
@@ -61,6 +63,7 @@ def test_search_ranks_only_this_module_and_reuses_vectors(tmp_path, monkeypatch)
             search.search_passages(conn, 2, " ")
 
 
+# Cover both legacy passages and later edits to content or headings.
 def test_keyword_index_backfills_legacy_passages_and_follows_updates(
     tmp_path, monkeypatch
 ):
@@ -132,6 +135,7 @@ def test_reranker_promotes_a_relevant_passage_and_can_abstain(tmp_path, monkeypa
         assert search.search_passages(conn, None, "How do I renew a passport?") == []
 
 
+# Rebuild older slide passages while keeping their original citation positions.
 def test_existing_powerpoint_is_rechunked_with_titles_and_same_citation(
     tmp_path, monkeypatch
 ):

@@ -55,6 +55,7 @@ class LectureFilters:
     def params(self):
         return {key: value for key, value in asdict(self).items() if value}
 
+    # Create a shared parameterized filter for keyword and vector search.
     def scope(self, module_id):
         conditions, values = ["1 = 1"], []
         if module_id is not None:
@@ -90,6 +91,7 @@ class LectureFilters:
 UNFILTERED = LectureFilters()
 
 
+# Keep study notes, saved searches, and exact media offsets inside the private library.
 def init_workspace(conn):
     conn.execute("""
         CREATE TABLE IF NOT EXISTS study_notes (
@@ -166,6 +168,7 @@ def search_parameters(question, module, filters):
     return urlencode({"question": question, "module": module, **filters.params()})
 
 
+# Track saved and recent searches independently so clearing one preserves the other.
 def record_search(conn, question, parameters, *, save=False):
     column = "saved_at" if save else "searched_at"
     with conn:
@@ -250,6 +253,7 @@ def timestamp_label(seconds):
     return f"{hours}:{minutes:02}:{seconds:02}" if hours else f"{minutes}:{seconds:02}"
 
 
+# Translate a supported browser byte range into offsets for seeking within a recording.
 def media_range(header, size):
     if not header:
         return 0, size - 1

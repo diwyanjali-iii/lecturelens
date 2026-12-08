@@ -19,6 +19,7 @@ summary::-webkit-details-marker { display: none; }
   :where(a, button, summary, select, input) { transition: none; }
 }
 
+/* Reveal the main-content shortcut when it receives keyboard focus. */
 .skip-link {
   position: fixed;
   top: .5rem;
@@ -39,6 +40,7 @@ main:has(:focus-visible) .search-composer:not(:focus-within),
   position: static;
 }
 
+/* Show a cited preview beside its passage when the workspace has room. */
 @media (min-width: 1200px) {
   .search-hit:has(.source-preview[open]) {
     display: grid;
@@ -69,4 +71,5 @@ main:has(:focus-visible) .search-composer:not(:focus-within),
   mix-blend-mode: screen;
 }
 
+/* Preserve spacing in user-entered lecture titles. */
 .lecture-title { white-space: pre-wrap; }

@@ -1,3 +1,4 @@
+{# Shared page layout with themes, navigation, accessibility controls, and development reload. -#}
 {% from "ui.html" import icon %}
 <!doctype html>
 <html lang="en">
@@ -7,6 +8,7 @@
     <meta name="referrer" content="no-referrer">
     <title>{% block title %}Module library{% endblock %} · LectureLens</title>
     <script>
+      // Apply the saved theme before the page paints.
       const themeKey = "lecturelens-theme";
       const root = document.documentElement;
       const preferred = matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
@@ -15,6 +17,7 @@
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Newsreader:opsz,wght@6..72,400;6..72,500&display=swap" rel="stylesheet">
+    {# Load the bundled styles so the interface still works without a network connection. -#}
     <style id="tailwind-fallback">{% include "tailwind-offline.css" %}</style>
     <script id="tailwind-cdn" defer src="https://cdn.tailwindcss.com"></script>
     <script>
@@ -28,6 +31,7 @@
     <style>{% include "theme.css" %}</style>
   </head>
   <body class="min-h-screen bg-slate-50 text-slate-900 antialiased dark:bg-zinc-950 dark:text-zinc-100">
+    {# Let keyboard users bypass repeated navigation and go straight to the main content. -#}
     <a class="skip-link" href="#main-content">Skip to main content</a>
     <header class="sticky top-0 z-30 flex h-16 items-center justify-between gap-4 border-b border-slate-200 bg-white px-4 sm:px-6 dark:border-zinc-800 dark:bg-zinc-900">
       <a class="navbar-brand rounded-lg" href="/" aria-label="LectureLens">
@@ -56,6 +60,7 @@
       </div>
     </header>
     {% if user %}
+      {# Keep the sidebar around signed-in pages while allowing each view to choose its columns. -#}
       <div class="grid min-h-[calc(100dvh-4rem)] grid-cols-1 md:grid-cols-[13.5rem_minmax(0,1fr)] {% block workspace_columns %}xl:grid-cols-[14.5rem_minmax(0,1fr)] 2xl:grid-cols-[16rem_minmax(0,1fr)]{% endblock %}">
         {% include "sidebar.html" %}
     {% endif %}
@@ -79,6 +84,7 @@
         labelTheme();
       });
 
+      // Dismiss the disclosure on outside clicks and return focus on Escape.
       const accountMenu = document.getElementById("account-menu");
       if (accountMenu) {
         document.addEventListener("click", event => {

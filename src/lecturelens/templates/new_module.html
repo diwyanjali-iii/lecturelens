@@ -1,6 +1,8 @@
+{# Reusable dialog for creating a named module with a course code. -#}
 {% from "ui.html" import dialog_header, field, label, primary, secondary %}
 <dialog id="new-module" aria-labelledby="new-module-title" class="m-auto max-h-[90dvh] w-[calc(100%-2rem)] max-w-md rounded-2xl border border-slate-200 bg-white p-5 text-slate-900 shadow-xl backdrop:bg-slate-950/45 sm:p-6 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-100">
   {{ dialog_header('new-module-title', 'New module') }}
+  {# Post the CSRF token alongside the module name and code. -#}
   <form method="post" action="/modules" class="space-y-4">
     <input type="hidden" name="csrf" value="{{ csrf }}">
     <div>
@@ -19,6 +21,7 @@
 </dialog>
 <script>
   (() => {
+    // Open the native modal and wire its explicit Close and Cancel buttons.
     const dialog = document.getElementById("new-module");
     document.getElementById("new-module-button").addEventListener("click", () => dialog.showModal());
     dialog.querySelectorAll("[data-close-dialog]").forEach(button => {

@@ -14,6 +14,7 @@ from lecturelens.services.pdf_extractor import configured_page_limit, extract_pd
 from lecturelens.services.workspace import MEDIA_TYPES
 
 
+# Keep visible HTML text while excluding scripts and styles from the search index.
 class VisibleText(HTMLParser):
     def __init__(self):
         super().__init__()
@@ -63,6 +64,7 @@ def extract_material(
             report=ocr_report,
             handwritten=handwritten,
         )
+    # Check the expanded size before reading archive-based document formats.
     if suffix in {".docx", ".pptx", ".xlsx", ".odt", ".odp", ".ods", ".epub"}:
         with zipfile.ZipFile(stream) as archive:
             if sum(f.file_size for f in archive.infolist()) > 256 * 1024**2:
@@ -86,6 +88,7 @@ def extract_material(
         from pptx import Presentation
         from pptx.enum.shapes import MSO_SHAPE_TYPE
 
+        # Read grouped shapes, text boxes, and tables in their slide order.
         def shape_text(shapes):
             for shape in shapes:
                 if shape.shape_type == MSO_SHAPE_TYPE.GROUP:
@@ -153,6 +156,7 @@ def extract_material(
     if suffix in {".jpg", ".jpeg", ".png", ".bmp", ".tif", ".tiff", ".webp"}:
         from PIL import Image, ImageOps, ImageSequence
 
+        # Wrap image frames as PDF pages so both OCR modes can share the PDF extractor.
         with Image.open(stream) as image, pymupdf.open() as pdf:
             for frame in ImageSequence.Iterator(image):
                 out = BytesIO()
@@ -184,6 +188,7 @@ def extract_material(
             samples.extend(out.to_ndarray().ravel() for out in resampler.resample(None))
         if not samples:
             return "Segment", []
+        # Keep the exact playback timestamp alongside each numbered transcription segment.
         segments, _ = speech_model().transcribe(np.concatenate(samples), beam_size=1)
         pages = []
         for number, segment in enumerate(segments, 1):
@@ -193,6 +198,7 @@ def extract_material(
             minutes, seconds = divmod(int(start), 60)
             pages.append((number, f"[{minutes}:{seconds:02}] {segment.text.strip()}"))
         return "Segment", pages
+    # Treat supported text encodings as searchable and keep other files as attachments.
     try:
         encoding = (
             "utf-16" if data.startswith((b"\xff\xfe", b"\xfe\xff")) else "utf-8-sig"

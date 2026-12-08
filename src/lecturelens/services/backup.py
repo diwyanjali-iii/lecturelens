@@ -23,6 +23,7 @@ MAX_ARCHIVE_BYTES = 1024**3
 MAX_MANIFEST_BYTES = 32 * 1024**2
 
 
+# These models validate the JSON manifest in a portable library backup.
 class Passage(BaseModel):
     page_number: int = Field(ge=1)
     chunk_index: int = Field(ge=0)
@@ -159,6 +160,7 @@ def export_library(conn):
                         ],
                     )
                     item["materials"].append(material)
+            # Map lecture filters to archive entries because database IDs can change on restore.
             manifest["saved_searches"] = []
             for row in conn.execute(
                 "SELECT parameters FROM study_searches WHERE saved_at IS NOT NULL ORDER BY saved_at, id"
@@ -211,6 +213,7 @@ def import_library(conn, file):
             }:
                 raise ValueError("The backup does not match its manifest.")
 
+            # Merge the validated archive in one transaction so a late failure rolls back the restore.
             added = 0
             document_ids = {}
             with conn:
@@ -287,6 +290,7 @@ def _restore_material(conn, module_id, item, data):
            ON CONFLICT(module_id,file_hash) DO NOTHING RETURNING id""",
         (module_id, item.filename, item.file_hash, item.page_count, item.uploaded_at),
     ).fetchone()
+    # Re-use a same-module copy of the file and merge associated study records.
     if row is None:
         doc_id = conn.execute(
             "SELECT id FROM documents WHERE module_id=? AND file_hash=?",

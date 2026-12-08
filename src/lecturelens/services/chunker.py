@@ -1,6 +1,9 @@
+# Splits extracted text into searchable passages and keeps the original page or slide numbers.
+
 from dataclasses import dataclass
 
 
+# Source and chunk positions let search results point back to the original material.
 @dataclass(frozen=True)
 class Chunk:
     page_number: int

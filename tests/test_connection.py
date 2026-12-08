@@ -1,3 +1,5 @@
+# Exercises SQLite schema setup and deletion of dependent records.
+
 from lecturelens.db.connection import get_connection, init_db
 
 
@@ -18,6 +20,7 @@ def test_init_db_creates_tables(tmp_path):
 
     assert {"modules", "documents", "chunks", "vec_chunks"}.issubset(table_names)
 
+# Removing a parent record should also remove the passages that depend on it.
 def test_cascade_delete_removes_chunks(tmp_path):
     conn = get_connection(tmp_path / "cascade.db")
     init_db(conn)

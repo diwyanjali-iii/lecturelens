@@ -1,3 +1,5 @@
+# Exercises account isolation, import limits, citations, and search states through the web routes.
+
 from io import BytesIO
 
 import pymupdf
@@ -12,6 +14,7 @@ from lecturelens.services.lecture_files import extract_material
 from lecturelens.web import create_app
 
 
+# Stub search scoring to keep the browser-route tests independent of model downloads.
 @pytest.fixture(autouse=True)
 def use_deterministic_search(monkeypatch):
     monkeypatch.delenv("LECTURELENS_EMBEDDING_MODEL", raising=False)
@@ -166,6 +169,7 @@ def test_pdf_import_keeps_page_100_and_rejects_longer_pdfs(tmp_path, monkeypatch
         assert client.get("/files/2").content == b"Keep valid files in a mixed batch."
 
 
+# Follow a cited PDF page to its image and text and verify private access.
 def test_library_search_previews_the_cited_pdf_page(tmp_path, monkeypatch):
     monkeypatch.setattr(
         search, "_encode", lambda texts: [[1.0] + [0.0] * 383 for _ in texts]
@@ -275,6 +279,7 @@ def test_powerpoint_result_opens_the_cited_slide_in_the_private_library(
         assert client.get(url).status_code == 404
 
 
+# Check filename defaults and protect a custom title when the same material is imported again.
 def test_batch_upload_uses_filenames_and_preserves_renamed_title(tmp_path, monkeypatch):
     monkeypatch.setattr(
         search, "_encode", lambda texts: [[1.0] + [0.0] * 383 for _ in texts]

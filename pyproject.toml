@@ -1,3 +1,4 @@
+# Declare package metadata, runtime dependencies, and development tooling for LectureLens.
 [project]
 name = "lecturelens"
 version = "0.1.0"
@@ -21,6 +22,7 @@ dependencies = [
     "uvicorn>=0.55.0",
 ]
 
+# Register the package command. The local web server uses lecturelens.web.
 [project.scripts]
 lecturelens = "lecturelens:main"
 
@@ -28,6 +30,7 @@ lecturelens = "lecturelens:main"
 requires = ["uv_build>=0.13.10,<0.14.0"]
 build-backend = "uv_build"
 
+# Keep test and lint tools separate from the runtime dependencies.
 [dependency-groups]
 dev = [
     "pytest>=9.2.0",

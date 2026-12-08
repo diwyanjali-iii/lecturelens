@@ -93,6 +93,7 @@ EDUCATION_STATUSES = {
 def create_app(database: Path = Path("lectures.db"), *, background_indexing=True):
     accounts = Accounts(database.parent / (database.stem + ".accounts"))
 
+    # Tie the background indexer to the FastAPI lifespan so shutdown signals the worker.
     @asynccontextmanager
     async def lifespan(_app):
         stop = Event()
@@ -125,6 +126,7 @@ def create_app(database: Path = Path("lectures.db"), *, background_indexing=True
             folder.parent / "assets" / "navbar-logo.jpg", media_type="image/jpeg"
         )
 
+    # Expose the template modification time so open pages can reload after a saved edit.
     @app.get("/preview-version")
     def preview_version():
         return str(max(p.stat().st_mtime_ns for p in folder.iterdir() if p.is_file()))
@@ -132,6 +134,7 @@ def create_app(database: Path = Path("lectures.db"), *, background_indexing=True
     def module_list(conn):
         return conn.execute("SELECT * FROM modules ORDER BY name, code").fetchall()
 
+    # Render shared navigation, attach the form token, and keep private pages out of browser caches.
     def page(request, *, conn=None, **values):
         token = request.cookies.get("ll_csrf") or secrets.token_urlsafe(32)
         template = values.pop("template", "study.html")
@@ -152,6 +155,7 @@ def create_app(database: Path = Path("lectures.db"), *, background_indexing=True
         response.set_cookie("ll_csrf", token, httponly=True, samesite="strict")
         return response
 
+    # Require a form token matching the browser cookie before changing local data.
     def check(request, csrf):
         actual = request.cookies.get("ll_csrf", "")
         if not actual or not secrets.compare_digest(actual.encode(), csrf.encode()):
@@ -160,6 +164,7 @@ def create_app(database: Path = Path("lectures.db"), *, background_indexing=True
     def current(request):
         return accounts.user(request.cookies.get("ll_session"))
 
+    # Open the database belonging to the signed-in account and initialize its workspace tables.
     def library(user):
         conn = get_connection(accounts.root / (user["library"] + ".db"))
         init_ingestion(conn)
@@ -178,6 +183,7 @@ def create_app(database: Path = Path("lectures.db"), *, background_indexing=True
             return redirect("/")
         return page(request, template="auth.html", signup=request.url.path == "/signup")
 
+    # Share authentication between sign-up and sign-in, then issue the browser session.
     @app.post("/login")
     @app.post("/signup")
     def authenticate(
@@ -240,6 +246,7 @@ def create_app(database: Path = Path("lectures.db"), *, background_indexing=True
         )
         return response
 
+    # Re-render the profile form with submitted values and field errors if validation fails.
     def profile_page(request, user, details, *, errors=None, updated=False):
         with closing(library(user)) as conn:
             return page(
@@ -345,6 +352,7 @@ def create_app(database: Path = Path("lectures.db"), *, background_indexing=True
         with closing(library(user)) as conn:
             return settings_page(request, conn, user, message=message)
 
+    # Store the preferred embedding model and schedule work for existing passages.
     @app.post("/settings/model")
     def set_model(request: Request, embedding: str = Form(), csrf: str = Form()):
         user = current(request)
@@ -382,6 +390,7 @@ def create_app(database: Path = Path("lectures.db"), *, background_indexing=True
                 )
         return redirect("/settings", updated="model")
 
+    # Stream the current account’s ZIP backup and close its temporary file after delivery.
     @app.get("/settings/backup")
     def download_backup(request: Request):
         user = current(request)
@@ -407,6 +416,7 @@ def create_app(database: Path = Path("lectures.db"), *, background_indexing=True
             },
         )
 
+    # Validate and merge a backup into the signed-in library.
     @app.post("/settings/restore")
     def restore_backup(
         request: Request, backup: Annotated[UploadFile, File()], csrf: str = Form()
@@ -437,6 +447,7 @@ def create_app(database: Path = Path("lectures.db"), *, background_indexing=True
         response.delete_cookie("ll_csrf")
         return response
 
+    # Prepare module navigation, results, citation metadata, and controls for the study page.
     def render(
         request,
         conn,
@@ -477,6 +488,7 @@ def create_app(database: Path = Path("lectures.db"), *, background_indexing=True
                     ids,
                 )
             }
+        # Build filter choices from the whole library even while one module is selected.
         catalogue = conn.execute("""
             SELECT d.id, d.filename, m.title, mod.name AS module_name, mod.code
             FROM documents d JOIN materials m ON m.document_id=d.id
@@ -537,6 +549,7 @@ def create_app(database: Path = Path("lectures.db"), *, background_indexing=True
             message = saved["message"] if saved and saved["module"] == module else ""
             return render(request, conn, user, module, message=message)
 
+    # Create a module and redirect to its lecture panel.
     @app.post("/modules")
     def create_module(
         request: Request, name: str = Form(), code: str = Form(), csrf: str = Form()
@@ -579,6 +592,7 @@ def create_app(database: Path = Path("lectures.db"), *, background_indexing=True
             conn.execute("DELETE FROM modules WHERE id = ?", (module_id,))
         return redirect("/")
 
+    # Collect the account’s saved searches, history, and citation notes.
     @app.get("/study")
     def study(request: Request, updated: str = ""):
         user = current(request)
@@ -644,6 +658,7 @@ def create_app(database: Path = Path("lectures.db"), *, background_indexing=True
             clear_unused_searches(conn)
         return redirect("/study", updated="history")
 
+    # Identify a note by its document, content hash, and citation position.
     @app.post("/study/notes")
     def update_note(
         request: Request,
@@ -702,6 +717,7 @@ def create_app(database: Path = Path("lectures.db"), *, background_indexing=True
                 )
         return redirect("/study", updated="note")
 
+    # Look up related visual sources and render them with the shared citation viewer.
     @app.get("/study/related/{chunk_id}")
     def related_slides(request: Request, chunk_id: int):
         user = current(request)
@@ -738,6 +754,7 @@ def create_app(database: Path = Path("lectures.db"), *, background_indexing=True
         check(request, csrf)
         return search_view(request, question, module, with_answer=True)
 
+    # Reopen a saved answer on browser navigation and rerun search when a citation disappeared.
     @app.get("/answer")
     def answer_page(request: Request, view: str = ""):
         user = current(request)
@@ -773,6 +790,7 @@ def create_app(database: Path = Path("lectures.db"), *, background_indexing=True
                 filters=filters,
             )
 
+    # Validate the query and filters before searching this account’s library.
     def search_view(request, question, module, *, with_answer=False):
         user = current(request)
         if not user:
@@ -824,6 +842,7 @@ def create_app(database: Path = Path("lectures.db"), *, background_indexing=True
                     conn, question, search_parameters(question, module, filters)
                 )
             scope, params = filters.scope(module_id)
+            # Distinguish an empty selection from passages that fall below the confidence cutoff.
             has_passages = (
                 bool(hits)
                 or conn.execute(
@@ -839,6 +858,7 @@ def create_app(database: Path = Path("lectures.db"), *, background_indexing=True
                         answer = generate_answer(question, hits)
                     except LocalAnswerUnavailable:
                         answer = excerpt_from_best_match(hits)
+                # Keep the generated answer for reload and Back navigation without resubmitting the form.
                 view = remember_page(
                     conn,
                     "answer",
@@ -865,6 +885,7 @@ def create_app(database: Path = Path("lectures.db"), *, background_indexing=True
                 filters=filters,
             )
 
+    # Validate the filename and limit how many bytes can be read from the upload.
     def read_upload(material):
         filename = Path((material.filename or "").replace("\\", "/")).name.strip()
         if (
@@ -880,6 +901,7 @@ def create_app(database: Path = Path("lectures.db"), *, background_indexing=True
             raise HTTPException(413, "Choose a file under 128 MB.")
         return filename, data
 
+    # Extract passages and collect OCR warnings, headings, and media timestamps.
     def decode_material(filename, data, ocr, handwritten):
         slide_titles, timestamps = {}, {}
         report = OCRReport()
@@ -912,6 +934,7 @@ def create_app(database: Path = Path("lectures.db"), *, background_indexing=True
             timestamps,
         )
 
+    # Persist ingestion details and queue the document’s searchable passages.
     def record_import(conn, doc_id, pages, report, timestamps):
         conn.executemany(
             """INSERT INTO media_timestamps(document_id,position,seconds)
@@ -982,6 +1005,7 @@ def create_app(database: Path = Path("lectures.db"), *, background_indexing=True
                 )
             ]
 
+    # Import each uploaded lecture independently so failures can be reported by filename.
     @app.post("/import")
     def upload(
         request: Request,
@@ -1079,6 +1103,7 @@ def create_app(database: Path = Path("lectures.db"), *, background_indexing=True
             set_lecture_title(conn, doc_id, title.strip())
         return redirect("/", module=source["code"])
 
+    # Re-extract an existing lecture and retain its document ID when updating its content.
     @app.post("/files/{doc_id}/replace")
     def replace_lecture(
         request: Request,
@@ -1126,6 +1151,7 @@ def create_app(database: Path = Path("lectures.db"), *, background_indexing=True
             try:
                 with conn:
                     conn.execute("BEGIN IMMEDIATE")
+                    # Require the old content hash before writing so a concurrent replacement is detected.
                     changed = conn.execute(
                         """UPDATE documents SET filename=?,file_hash=?,page_count=?
                            WHERE id=? AND file_hash=?""",
@@ -1170,6 +1196,7 @@ def create_app(database: Path = Path("lectures.db"), *, background_indexing=True
             return (), ""
         return keyword_terms(expand_query(question[:1000])), hit["content"]
 
+    # Serve a cited PDF page as a visual preview or return its available text.
     @app.get("/files/{doc_id}/pages/{page_number}")
     def preview_pdf_page(
         request: Request,
@@ -1226,6 +1253,7 @@ def create_app(database: Path = Path("lectures.db"), *, background_indexing=True
             headers=headers,
         )
 
+    # Serve the cited PowerPoint slide as an image when possible and expose its extracted text.
     @app.get("/files/{doc_id}/slides/{slide_number}")
     def preview_powerpoint_slide(
         request: Request,
@@ -1260,6 +1288,7 @@ def create_app(database: Path = Path("lectures.db"), *, background_indexing=True
                 return Response(image, media_type="image/png", headers=headers)
         return JSONResponse({"text": slides[slide_number - 1][1]}, headers=headers)
 
+    # Honor byte-range requests so the browser can jump to a cited timestamp.
     @app.get("/files/{doc_id}/media")
     def play_recording(request: Request, doc_id: int):
         user = current(request)
@@ -1302,6 +1331,7 @@ def create_app(database: Path = Path("lectures.db"), *, background_indexing=True
             headers=headers,
         )
 
+    # Download the original file through the signed-in library’s account boundary.
     @app.get("/files/{doc_id}")
     def download(request: Request, doc_id: int):
         from urllib.parse import quote

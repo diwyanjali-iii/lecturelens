@@ -62,6 +62,7 @@ def powerpoint_slide_image(
         },
         separators=(",", ":"),
     )
+    # Give each conversion its own temporary LibreOffice profile and output directory.
     try:
         with TemporaryDirectory(prefix="lecturelens-slide-") as temporary:
             folder = Path(temporary).resolve()

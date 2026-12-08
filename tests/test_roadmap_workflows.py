@@ -1,3 +1,5 @@
+# Covers end-to-end study workflows in temporary account libraries with locally generated fixtures.
+
 import hashlib
 import re
 import sqlite3
@@ -19,6 +21,7 @@ from lecturelens.services.evaluate import evaluate, markdown
 from lecturelens.services.index_queue import process_one
 
 
+# Give each test an isolated library and replace model ranking with deterministic results.
 @pytest.fixture
 def client(tmp_path, monkeypatch):
     monkeypatch.setattr(
@@ -95,6 +98,7 @@ def test_replacement_and_background_index_keep_the_lecture_id(client, tmp_path):
     assert "highest priority" in client.get("/search?module=DSA&question=queue").text
 
 
+# Connect handwriting OCR warnings to indexed text and the cited page preview.
 def test_scanned_page_can_be_reindexed_with_handwriting_ocr(client, monkeypatch):
     signup(client)
     post(client, "/modules", code="DSA", name="Algorithms")
@@ -191,6 +195,7 @@ def test_backup_restore_is_account_scoped_and_idempotent(client):
     )
 
 
+# Keep verified excerpts inside the selected scope and reject unsupported text.
 def test_verified_answer_renders_only_support_from_the_selected_scope(
     client, monkeypatch
 ):
@@ -427,6 +432,7 @@ def pdf_bytes(*pages):
         return pdf.tobytes()
 
 
+# Check that saved query links preserve their module and lecture filters.
 def test_workspace_filters_and_saved_searches(client, tmp_path, monkeypatch):
     signup(client)
     post(client, "/modules", code="DSA", name="Algorithms")
@@ -574,6 +580,7 @@ def test_bookmarks_are_private_and_move_with_backup(client):
     assert "module=DSA&amp;lecture=2" in study
 
 
+# Verify both exact playback offsets and the fallback for older recordings.
 def test_recording_links_seek_exact_and_legacy_timestamps(
     client, tmp_path, monkeypatch
 ):

@@ -1,3 +1,5 @@
+# Stores imported document records and their passages in a module.
+
 import hashlib
 import sqlite3
 from pathlib import Path
@@ -34,6 +36,7 @@ def store_pages(
             """,
             (module_id, filename, file_hash, len(pages)),
         ).fetchone()
+        # Re-use a same-module content match and fill missing pages when backfill is enabled.
         if inserted is None:
             document_id = conn.execute(
                 "SELECT id FROM documents WHERE module_id = ? AND file_hash = ?",
@@ -70,6 +73,7 @@ def insert_passages(conn, document_id, pages, slide_titles=None):
     if not chunks:
         return
     ensure_chunk_headings(conn)
+    # Store slide heading metadata alongside passages for use in ranking.
     headings = slide_titles or {}
     conn.executemany(
         """

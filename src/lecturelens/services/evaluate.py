@@ -19,6 +19,7 @@ def evaluate(sources, cases, ocr_modes):
     if len({(item["module"], item["path"].name) for item in sources}) != len(sources):
         raise ValueError("Source filenames must be unique within each module.")
     report = {}
+    # Build a fresh evaluation library for each OCR mode.
     with TemporaryDirectory(prefix="lecturelens-eval-") as temporary:
         for ocr in ocr_modes:
             with closing(get_connection(Path(temporary) / f"ocr-{ocr}.db")) as conn:
@@ -48,6 +49,7 @@ def evaluate(sources, cases, ocr_modes):
                     documents[code, path.name] = doc_id
                 conn.commit()
 
+                # Score citation rank once with a module filter and once across the library.
                 for scope in ("module", "all"):
                     results = []
                     for case in cases:
@@ -91,6 +93,7 @@ def evaluate(sources, cases, ocr_modes):
     return report
 
 
+# Format evaluation metrics and optional deltas for local reports and CI.
 def markdown(report, baseline=None):
     lines = [
         "| Scope | Questions | Recall@1 | Recall@5 | MRR@5 |",
@@ -121,6 +124,7 @@ def markdown(report, baseline=None):
     return "\n".join(lines)
 
 
+# Load the demo or a supplied evaluation manifest and write the requested report.
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("manifest", nargs="?", type=Path)
