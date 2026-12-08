@@ -10,7 +10,7 @@
       {{ 'Create a local library for your modules and lectures.' if signup else 'Open your local lecture library.' }}
     </p>
     {% if message %}
-      <p class="mt-4 rounded-xl border border-rose-200 bg-rose-50 p-3 text-sm text-rose-800 dark:border-rose-900 dark:bg-rose-950 dark:text-rose-200" role="alert">{{ message }}</p>
+      <p class="mt-4 rounded-xl border border-rose-200 bg-rose-50 p-3 text-sm text-rose-800 dark:border-rose-900 dark:bg-rose-950 dark:text-rose-200" role="alert" tabindex="-1" autofocus>{{ message }}</p>
     {% endif %}
     <form method="post" action="{{ '/signup' if signup else '/login' }}" class="mt-6 space-y-4">
       <input type="hidden" name="csrf" value="{{ csrf }}">

@@ -5,18 +5,18 @@
 <main id="main-content" tabindex="-1" class="mx-auto w-full min-w-0 max-w-2xl space-y-6 p-6">
   <h1 class="text-3xl font-semibold tracking-tight">Settings</h1>
   {% if message %}
-    <p class="rounded-xl border border-slate-200 bg-white p-3 text-sm dark:border-zinc-800 dark:bg-zinc-900" role="status">{{ message }}</p>
+    <p class="rounded-xl border border-slate-200 bg-white p-3 text-sm dark:border-zinc-800 dark:bg-zinc-900" {% if status >= 400 %}role="alert" tabindex="-1" autofocus{% else %}role="status"{% endif %}>{{ message }}</p>
   {% endif %}
   <section class="space-y-4 rounded-2xl border border-slate-200 bg-white p-5 dark:border-zinc-800 dark:bg-zinc-900" aria-labelledby="model-heading">
     <h2 id="model-heading" class="text-lg font-semibold">Search model</h2>
     <form action="/settings/model" method="post" class="space-y-3">
       <input type="hidden" name="csrf" value="{{ csrf }}">
       <label class="{{ label }}" for="embedding">Embedding model</label>
-      <select id="embedding" name="embedding" class="{{ field }}">
+      <select id="embedding" name="embedding" aria-describedby="model-reindex-hint" class="{{ field }}">
         <option value="minilm" {% if model != "bge" %}selected{% endif %}>MiniLM</option>
         <option value="bge" {% if model == "bge" %}selected{% endif %}>BGE Small</option>
       </select>
-      <p class="text-sm text-slate-600 dark:text-zinc-300">Changing the model queues your lectures for re-indexing.</p>
+      <p id="model-reindex-hint" class="text-sm text-slate-600 dark:text-zinc-300">Changing the model queues your lectures for re-indexing.</p>
       <button class="{{ primary }}">Save model</button>
     </form>
   </section>

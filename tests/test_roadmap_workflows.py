@@ -9,7 +9,7 @@ from zipfile import ZipFile
 import pymupdf
 import pytest
 from fastapi.testclient import TestClient
-from PIL import Image
+from PIL import Image, ImageDraw, ImageFont
 
 from lecturelens import accounts, web
 from lecturelens.db.connection import get_connection
@@ -108,15 +108,49 @@ def test_scanned_page_can_be_reindexed_with_handwriting_ocr(client, monkeypatch)
     assert "OCR available" in upload(client, "scan.pdf", data).text
 
     monkeypatch.setattr(
-        handwriting, "recognize_page", lambda page: "Queue \ufffd notes"
+        handwriting,
+        "recognize_page",
+        lambda page: handwriting.HandwritingResult(
+            "Queue serves the \ufffd oldest entry first.", True
+        ),
     )
     result = post(client, "/files/1/replace", handwritten="true")
     assert result.status_code == 200
     assert "1 OCR page needs review" in result.text
     assert client.get("/files/1").content == data
     result = client.get("/search?module=DSA&question=Queue")
-    assert "Queue notes" in result.text
+    assert "Queue serves the oldest entry first." in result.text
     assert 'data-citation-url="/files/1/pages/1"' in result.text
+    preview = client.get("/files/1/pages/1?text_only=true")
+    assert preview.json() == {
+        "text": "Queue serves the oldest entry first.",
+        "ocr": True,
+    }
+    assert client.get("/files/1/pages/2?text_only=true").status_code == 404
+
+
+def test_handwriting_ocr_separates_tilted_faint_lines(monkeypatch):
+    image = Image.new("RGB", (740, 430), (246, 246, 246))
+    draw = ImageDraw.Draw(image)
+    font = ImageFont.load_default(size=27)
+    for y in (80, 145, 207, 274):
+        draw.text(
+            (45, y), "Queue serves the oldest item first", font=font, fill=(208,) * 3
+        )
+    image = image.rotate(9, expand=True, fillcolor=(246,) * 3)
+    data = BytesIO()
+    image.save(data, format="PNG")
+    monkeypatch.setattr(
+        handwriting,
+        "read_lines",
+        lambda lines: [("Queue serves the oldest item first", 0.95)] * len(lines),
+    )
+    with pymupdf.open() as pdf:
+        page = pdf.new_page(width=image.width, height=image.height)
+        page.insert_image(page.rect, stream=data.getvalue())
+        result = handwriting.recognize_page(page)
+    assert result.text.splitlines() == ["Queue serves the oldest item first"] * 4
+    assert result.needs_review is True
 
 
 def test_backup_restore_is_account_scoped_and_idempotent(client):

@@ -151,13 +151,14 @@ def extract_material(
         with pymupdf.open(stream=data, filetype="epub") as book:
             return "Page", [(n, page.get_text()) for n, page in enumerate(book, 1)]
     if suffix in {".jpg", ".jpeg", ".png", ".bmp", ".tif", ".tiff", ".webp"}:
-        from PIL import Image, ImageSequence
+        from PIL import Image, ImageOps, ImageSequence
 
         with Image.open(stream) as image, pymupdf.open() as pdf:
             for frame in ImageSequence.Iterator(image):
                 out = BytesIO()
-                frame.convert("RGB").save(out, format="PNG")
-                page = pdf.new_page(width=frame.width, height=frame.height)
+                oriented = ImageOps.exif_transpose(frame)
+                oriented.convert("RGB").save(out, format="PNG")
+                page = pdf.new_page(width=oriented.width, height=oriented.height)
                 page.insert_image(page.rect, stream=out.getvalue())
             return "Image", extract_pdf_pages(
                 pdf.tobytes(),

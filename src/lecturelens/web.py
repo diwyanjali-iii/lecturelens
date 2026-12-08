@@ -1177,6 +1177,7 @@ def create_app(database: Path = Path("lectures.db"), *, background_indexing=True
         page_number: int,
         match: int | None = None,
         q: str = "",
+        text_only: bool = False,
     ):
         user = current(request)
         if not user:
@@ -1189,13 +1190,31 @@ def create_app(database: Path = Path("lectures.db"), *, background_indexing=True
                 (doc_id,),
             ).fetchone()
             words, passage = preview_match(conn, doc_id, page_number, match, q)
+            ocr_text = ""
+            if text_only and row and row["mode"] in ("printed", "handwriting"):
+                chunks = conn.execute(
+                    """SELECT content FROM chunks WHERE document_id=? AND page_number=?
+                       ORDER BY chunk_index""",
+                    (doc_id, page_number),
+                )
+                ocr_text = "\n".join(chunk["content"] for chunk in chunks)
         if row is None:
             raise HTTPException(404, "PDF page unavailable.")
+        headers = {"Cache-Control": "private, no-store"}
         try:
             with pymupdf.open(stream=row["original"], filetype="pdf") as pdf:
                 if not pdf.is_pdf or not 1 <= page_number <= len(pdf):
                     raise HTTPException(404, "PDF page unavailable.")
                 page = pdf[page_number - 1]
+                if text_only:
+                    embedded = page.get_text(sort=True).strip()
+                    return JSONResponse(
+                        {
+                            "text": embedded or ocr_text,
+                            "ocr": not embedded and bool(ocr_text),
+                        },
+                        headers=headers,
+                    )
                 if words or passage:
                     highlight_page(page, words, passage, ocr=row["mode"] == "printed")
                 png = page_image(page)
@@ -1204,7 +1223,7 @@ def create_app(database: Path = Path("lectures.db"), *, background_indexing=True
         return Response(
             png,
             media_type="image/png",
-            headers={"Cache-Control": "private, no-store"},
+            headers=headers,
         )
 
     @app.get("/files/{doc_id}/slides/{slide_number}")
@@ -1214,6 +1233,7 @@ def create_app(database: Path = Path("lectures.db"), *, background_indexing=True
         slide_number: int,
         match: int | None = None,
         q: str = "",
+        text_only: bool = False,
     ):
         user = current(request)
         if not user:
@@ -1233,10 +1253,11 @@ def create_app(database: Path = Path("lectures.db"), *, background_indexing=True
             raise HTTPException(404, "Slide unavailable.")
 
         headers = {"Cache-Control": "private, no-store"}
-        options = {"words": words, "passage": passage} if words or passage else {}
-        image = powerpoint_slide_image(row["original"], slide_number, **options)
-        if image is not None:
-            return Response(image, media_type="image/png", headers=headers)
+        if not text_only:
+            options = {"words": words, "passage": passage} if words or passage else {}
+            image = powerpoint_slide_image(row["original"], slide_number, **options)
+            if image is not None:
+                return Response(image, media_type="image/png", headers=headers)
         return JSONResponse({"text": slides[slide_number - 1][1]}, headers=headers)
 
     @app.get("/files/{doc_id}/media")

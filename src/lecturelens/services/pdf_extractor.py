@@ -82,11 +82,14 @@ def extract_pdf_pages(
             if not text and page.get_image_info():
                 if report is not None:
                     report.scanned.append(page_number)
+                needs_review = False
                 if handwritten:
                     from lecturelens.services.handwriting import recognize_page
 
                     try:
-                        text = clean_ocr(recognize_page(page))
+                        result = recognize_page(page)
+                        text = clean_ocr(result.text)
+                        needs_review = result.needs_review
                     except OSError as exc:
                         raise OCRSetupError(
                             "Cache the local handwriting model before using handwriting OCR."
@@ -97,7 +100,8 @@ def extract_pdf_pages(
                 if report is not None and (ocr or handwritten):
                     visible = [c for c in text if not c.isspace()]
                     if (
-                        len(visible) < 12
+                        needs_review
+                        or len(visible) < 12
                         or sum(c.isalnum() for c in visible) < len(visible) * 0.55
                     ):
                         report.weak.append(page_number)

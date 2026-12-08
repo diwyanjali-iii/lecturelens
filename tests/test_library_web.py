@@ -208,6 +208,9 @@ def test_library_search_previews_the_cited_pdf_page(tmp_path, monkeypatch):
 
         preview = client.get("/files/1/pages/2")
         assert preview.headers["content-type"] == "image/png"
+        text = client.get("/files/1/pages/2?text_only=true")
+        assert text.json()["ocr"] is False
+        assert text.json()["text"].strip() == "Algorithms citation"
         pixmap = pymupdf.Pixmap(preview.content)
         assert (pixmap.width, pixmap.height) == (400, 800)
         assert client.get("/files/1/pages/3").status_code == 404

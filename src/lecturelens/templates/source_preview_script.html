@@ -4,11 +4,40 @@
     if (viewer) {
       const image = document.getElementById("citation-page-image");
       const status = document.getElementById("citation-page-status");
-      const slide = document.getElementById("citation-slide-text");
+      const sourceText = document.getElementById("citation-source-text");
+      const textStatus = document.getElementById("citation-text-status");
+      const textContent = document.getElementById("citation-text-content");
       const players = [document.getElementById("citation-audio"), document.getElementById("citation-video")];
       const download = document.getElementById("citation-download");
       let pending;
       let imageUrl;
+      let textUrl;
+      let textRequested;
+
+      function showText({text, ocr}) {
+        const extracted = text.trim();
+        textContent.textContent = extracted;
+        textStatus.textContent = ocr ? "Text read by OCR. Check it against the original."
+          : extracted ? "Source text available below." : "No extracted text is available for this source.";
+      }
+
+      sourceText.addEventListener("toggle", async () => {
+        if (sourceText.hidden || !sourceText.open || textRequested || !textUrl) return;
+        const {signal} = pending;
+        textRequested = true;
+        textStatus.textContent = "Loading source text…";
+        try {
+          const response = await fetch(textUrl, {signal});
+          if (!response.ok) throw new Error("Source text unavailable");
+          const data = await response.json();
+          if (!signal.aborted) showText(data);
+        } catch {
+          if (!signal.aborted) {
+            textRequested = false;
+            textStatus.textContent = "Source text could not be loaded. Close and reopen this section to retry.";
+          }
+        }
+      });
 
       function clearPreview() {
         pending?.abort();
@@ -16,7 +45,12 @@
         image.removeAttribute("src");
         if (imageUrl) URL.revokeObjectURL(imageUrl);
         imageUrl = undefined;
-        slide.hidden = true;
+        sourceText.hidden = true;
+        sourceText.open = false;
+        textContent.textContent = "";
+        textStatus.textContent = "";
+        textUrl = undefined;
+        textRequested = false;
         download.hidden = true;
         for (const player of players) {
           if (player.hasAttribute("src")) {
@@ -59,6 +93,9 @@
           }
           try {
             const url = new URL(data.citationUrl, window.location.origin);
+            textUrl = new URL(url);
+            textUrl.searchParams.set("text_only", "true");
+            sourceText.hidden = false;
             if (data.match) {
               url.searchParams.set("match", data.match);
               url.searchParams.set("q", data.highlightQuery);
@@ -74,13 +111,14 @@
               await image.decode();
               if (signal.aborted) return;
               image.hidden = false;
-              status.textContent = "";
+              status.textContent = "Visual preview loaded.";
             } else {
-              const {text} = await response.json();
+              const extracted = await response.json();
               if (signal.aborted) return;
-              slide.querySelector("p").textContent = text.trim() || "This slide has no extractable text.";
-              slide.hidden = false;
-              status.textContent = "Showing extracted text because a visual preview is unavailable.";
+              textRequested = true;
+              sourceText.open = true;
+              showText(extracted);
+              status.textContent = "Visual preview unavailable.";
             }
           } catch {
             if (!signal.aborted) status.textContent = "This source could not be loaded.";
