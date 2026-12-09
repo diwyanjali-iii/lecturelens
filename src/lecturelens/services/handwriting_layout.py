@@ -14,6 +14,7 @@ class Region:
     bottom: int
     left: int
     right: int
+    irregular_cell: bool = False
 
     def crop(self, image):
         return image[self.top : self.bottom, self.left : self.right]
@@ -22,6 +23,14 @@ class Region:
 def runs(active):
     borders = np.flatnonzero(np.diff(np.r_[False, active, False]))
     return list(zip(borders[::2], borders[1::2], strict=True))
+
+
+def rule_coverage(rules, position, start, stop, tolerance):
+    return (
+        rules[max(0, position - tolerance) : position + tolerance + 1, start:stop]
+        .any(axis=0)
+        .mean()
+    )
 
 
 def rule_axes(horizontal, vertical, stroke):
@@ -61,26 +70,118 @@ def rule_axes(horizontal, vertical, stroke):
         for y in rows
         for x in columns
     )
-    if matches < len(rows) * len(columns) * 0.67:
+    if matches < len(rows) * len(columns) * 0.55:
         return [], []
 
-    def continuous(rules, fixed, ends):
-        edges = [
-            rules[max(0, at - tolerance) : at + tolerance + 1, low:high]
-            .any(axis=0)
-            .mean()
-            for at in fixed
-            for low, high in pairwise(ends)
-        ]
-        return np.mean(np.asarray(edges) >= 0.65) >= 0.75
+    # Horizontal bands and outside walls distinguish a table from nearby boxes.
+    # Internal dividers may stop at merged cells or be broken between rows.
+    def coverage(rules, position, start, stop):
+        return rule_coverage(rules, position, start, stop, tolerance)
 
-    # Separate diagram boxes can also put corners on a rectangular lattice.
-    # A table requires ruled segments across most neighboring intersections.
-    if not (
-        continuous(horizontal, rows, columns) and continuous(vertical.T, columns, rows)
+    horizontal_edges = [
+        coverage(horizontal, y, left, right) >= 0.65
+        for y in rows
+        for left, right in pairwise(columns)
+    ]
+    if np.mean(horizontal_edges) < 0.75 or any(
+        coverage(vertical.T, x, rows[0], rows[-1]) < 0.72
+        for x in (columns[0], columns[-1])
+    ):
+        return [], []
+    if any(
+        not any(
+            coverage(vertical.T, x, top, bottom) >= 0.60
+            for top, bottom in pairwise(rows)
+        )
+        for x in columns[1:-1]
     ):
         return [], []
     return rows, columns
+
+
+def table_cells(vertical, rows, columns, stroke, ink):
+    """Read each row with the dividers actually present in that band."""
+    tolerance = max(3, round(stroke * 0.48))
+
+    def has_divider(x, top, bottom):
+        if rule_coverage(vertical.T, x, top, bottom, tolerance) >= 0.32:
+            return True
+        # A divider can be too short for the page-wide detector. Check its
+        # expected position for an unbroken edge taller than the handwriting.
+        nearby = ink[top:bottom, x - tolerance : x + tolerance + 1].any(axis=1)
+        return any(
+            b - a >= max(stroke * 2, (bottom - top) * 0.42) for a, b in runs(nearby)
+        )
+
+    # A regular grid already provides reliable crops. Only revisit line
+    # boundaries when some rows have merged cells or incomplete dividers.
+    irregular = any(
+        rule_coverage(vertical.T, x, top, bottom, tolerance) < 0.65
+        for top, bottom in pairwise(rows)
+        for x in columns[1:-1]
+    )
+    for top, bottom in pairwise(rows):
+        edges = [
+            columns[0],
+            *(x for x in columns[1:-1] if has_divider(x, top, bottom)),
+            columns[-1],
+        ]
+        yield from (
+            Region(top, bottom, left, right, irregular_cell=irregular)
+            for left, right in pairwise(edges)
+        )
+
+
+def open_box_regions(body, horizontal, vertical, stroke):
+    """Find three-sided boxes with a parallel pair and a perpendicular edge."""
+    height, width = body.shape
+    tolerance = max(4, round(stroke * 0.6))
+    inset = max(3, round(stroke * 0.25))
+
+    def parallel_pairs(axis, minimum):
+        segments = [
+            ((y.start + y.stop) // 2, x.start, x.stop)
+            for y, x in ndimage.find_objects(ndimage.label(axis)[0])
+            if x.stop - x.start >= minimum and y.stop - y.start <= tolerance
+        ]
+        # Skip highly ruled pages rather than testing every possible pair.
+        if len(segments) > 64:
+            return
+        for index, (first, start, stop) in enumerate(segments):
+            for second, other_start, other_stop in segments[index + 1 :]:
+                if second - first < stroke * 1.8:
+                    continue
+                if max(abs(start - other_start), abs(stop - other_stop)) <= tolerance:
+                    yield (
+                        first,
+                        second,
+                        (start + other_start) // 2,
+                        (stop + other_stop) // 2,
+                    )
+
+    nodes = []
+    horizontal_pairs = parallel_pairs(horizontal, stroke * 3)
+    vertical_pairs = parallel_pairs(vertical.T, stroke * 2.5)
+    for pairs, edges, vertical_pair in (
+        (horizontal_pairs, vertical.T, False),
+        (vertical_pairs, horizontal, True),
+    ):
+        for low, high, start, stop in pairs:
+            supports = [
+                rule_coverage(edges, edge, low, high, tolerance) >= 0.67
+                for edge in (start, stop - 1)
+            ]
+            if sum(supports) != 1:
+                continue
+            top, bottom, left, right = (
+                (start, stop, low, high) if vertical_pair else (low, high, start, stop)
+            )
+            if (bottom - top) * (right - left) > height * width * 0.35:
+                continue
+            node = Region(top + inset, bottom - inset, left + inset, right - inset)
+            if node.crop(body).sum() >= stroke * 3:
+                nodes.append(node)
+    return nodes
 
 
 def diagram_regions(body, horizontal, vertical, stroke):
@@ -97,6 +198,15 @@ def diagram_regions(body, horizontal, vertical, stroke):
         and interiors[y, x].mean() >= 0.65
         and body[y, x].sum() >= stroke * 2
     ]
+    for node in open_box_regions(body, horizontal, vertical, stroke):
+        if not any(
+            node.left < other.right
+            and node.right > other.left
+            and node.top < other.bottom
+            and node.bottom > other.top
+            for other in nodes
+        ):
+            nodes.append(node)
     if not 2 <= len(nodes) <= 24:
         return []
 
@@ -126,7 +236,7 @@ def diagram_regions(body, horizontal, vertical, stroke):
     return [region for region in regions if region.crop(body).any()]
 
 
-def ordered_regions(body, horizontal, vertical, stroke):
+def ordered_regions(body, horizontal, vertical, stroke, *, ink=None):
     """Keep prose column-major, tables row-major, and isolate diagram labels."""
     height, width = body.shape
     page = Region(0, height, 0, width)
@@ -138,10 +248,8 @@ def ordered_regions(body, horizontal, vertical, stroke):
         band = (
             Region(0, top, 0, width),
             Region(top, bottom, 0, left),
-            *(
-                Region(y0, y1, x0, x1)
-                for y0, y1 in pairwise(rows)
-                for x0, x1 in pairwise(columns)
+            *table_cells(
+                vertical, rows, columns, stroke, vertical if ink is None else ink
             ),
             Region(top, bottom, right, width),
             Region(bottom, height, 0, width),

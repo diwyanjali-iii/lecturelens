@@ -2,6 +2,7 @@
 
 from dataclasses import dataclass
 from functools import lru_cache
+from itertools import pairwise
 from statistics import median
 
 import numpy as np
@@ -91,6 +92,95 @@ def rules(mask):
     return mask & spread
 
 
+def line_peaks(votes, stroke):
+    """Recover a close pair only if both lines have distinct, supported peaks."""
+    projected = ndimage.gaussian_filter1d(votes, max(1, stroke * 0.33))
+    peaks, _ = find_peaks(
+        projected,
+        distance=max(6, stroke * 0.92),
+        prominence=max(0.45, projected.max() * 0.09),
+    )
+    # Several regular baseline gaps provide context for nearby peaks
+    # separated by descenders or slanted handwriting within a single line.
+    gaps = np.diff(peaks)
+    long_gaps = gaps[(gaps >= stroke * 2.2) & (gaps < stroke * 4)]
+    if long_gaps.size >= 3:
+        pitch = np.median(long_gaps)
+        if np.sum(np.abs(long_gaps - pitch) <= pitch * 0.18) >= 3:
+            joined = []
+            joined_peaks = set()
+            for peak in peaks:
+                if (
+                    joined
+                    and joined[-1] not in joined_peaks
+                    and 0.40 * pitch <= peak - joined[-1] <= 0.62 * pitch
+                ):
+                    joined[-1] = (joined[-1] + peak) // 2
+                    joined_peaks.add(joined[-1])
+                else:
+                    joined.append(peak)
+            if len(joined) < len(peaks):
+                return np.asarray(joined), joined_peaks
+    sharp = ndimage.gaussian_filter1d(votes, max(1, stroke * 0.18))
+    nearby, _ = find_peaks(
+        sharp,
+        distance=max(5, stroke * 0.58),
+        prominence=max(0.55, sharp.max() * 0.14),
+    )
+    recovered = set(peaks)
+    close_lines = set()
+    for top, bottom in pairwise(nearby):
+        weaker, stronger = sorted((sharp[top], sharp[bottom]))
+        if (
+            bottom - top > stroke * 1.15
+            or weaker < stronger * 0.45
+            or sharp[top:bottom].min() > weaker * 0.76
+        ):
+            continue
+        merged = {
+            peak
+            for peak in recovered
+            if top - stroke * 0.22 <= peak <= bottom + stroke * 0.22
+        }
+        if len(merged) != 1 or merged & close_lines:
+            continue
+        recovered.difference_update(merged)
+        recovered.update((top, bottom))
+        close_lines.update((top, bottom))
+    return np.array(sorted(recovered), dtype=int), close_lines
+
+
+def join_cell_peaks(peaks, components, centers, stroke):
+    """Join two overlapping bands in a cell when the glyphs share a line."""
+    if len(peaks) != 2 or peaks[1] - peaks[0] > stroke * 1.8:
+        return peaks, set()
+    upper, lower = [], []
+    midpoint = int(np.mean(peaks))
+    for (_, y, x), center in zip(components, centers, strict=True):
+        (upper if center <= midpoint else lower).append((y, x))
+    if min(len(upper), len(lower)) < 4:
+        return peaks, set()
+
+    def bounds(band):
+        return (
+            (min(y.start for y, _ in band), max(y.stop for y, _ in band)),
+            (min(x.start for _, x in band), max(x.stop for _, x in band)),
+        )
+
+    def overlap(first, second):
+        low, high = first
+        other_low, other_high = second
+        return (min(high, other_high) - max(low, other_low)) / min(
+            high - low, other_high - other_low
+        )
+
+    first_y, first_x = bounds(upper)
+    second_y, second_x = bounds(lower)
+    if overlap(first_y, second_y) < 0.50 or overlap(first_x, second_x) < 0.55:
+        return peaks, set()
+    return np.array([midpoint]), {midpoint}
+
+
 def line_images(strength):
     height, width = strength.shape
     if min(height, width) < 16:
@@ -122,72 +212,88 @@ def line_images(strength):
     stroke_height = np.percentile([y.stop - y.start for _, y, _ in boxes], 75)
     # Plan reading order before grouping component centers into text lines.
     regions, complex_layout, split_labels = ordered_regions(
-        body, horizontal, vertical, stroke_height
+        body, horizontal, vertical, stroke_height, ink=mask
     )
     lines = []
-    uncertain = complex_layout or hi < 24
+    # White margins can dominate the whole-page percentile on a short note.
+    # Check the stroke pixels before treating the writing as faint.
+    faint = hi < 24 and np.percentile(strength[body], 75) < 40
+    uncertain = complex_layout or faint
     gain = min(14, max(4, 215 / max(17, hi)))
     adjusted = 255 - np.clip((strength - max(3, threshold * 0.48)) * gain, 0, 255)
     adjusted[~ndimage.binary_dilation(body, iterations=2)] = 255
     # Find line centers from ink components, then crop each segment with a small margin.
     for region in regions:
         relevant = [
-            (y, x)
-            for _, y, x in boxes
+            (index, y, x)
+            for index, y, x in boxes
             if region.left <= (x.start + x.stop) / 2 < region.right
             and region.top <= (y.start + y.stop) / 2 < region.bottom
         ]
         if not relevant:
             continue
-        centers = np.asarray([(y.start + y.stop) // 2 for y, _ in relevant], dtype=int)
-        weights = np.sqrt([x.stop - x.start for _, x in relevant])
-        votes = np.bincount(centers, weights=weights, minlength=height)
-        projected = ndimage.gaussian_filter1d(votes, max(1, stroke_height * 0.33))
-        peaks, _ = find_peaks(
-            projected,
-            distance=max(6, stroke_height * 0.92),
-            prominence=max(0.45, projected.max() * 0.09),
+        centers = np.asarray(
+            [(y.start + y.stop) // 2 for _, y, _ in relevant], dtype=int
         )
+        weights = np.sqrt([x.stop - x.start for _, _, x in relevant])
+        votes = np.bincount(centers, weights=weights, minlength=height)
+        peaks, close_lines = line_peaks(votes, stroke_height)
+        if region.irregular_cell:
+            peaks, joined = join_cell_peaks(peaks, relevant, centers, stroke_height)
+            close_lines = joined or close_lines
+        uncertain |= bool(close_lines)
         if not peaks.size:
             continue
         closest = np.abs(centers[:, None] - peaks).argmin(axis=1)
         for i, peak in enumerate(peaks):
+            tolerance = stroke_height * (1.75 if peak in close_lines else 1.35)
             row = [
-                (y, x)
-                for (y, x), assignment, center in zip(
+                (index, y, x)
+                for (index, y, x), assignment, center in zip(
                     relevant, closest, centers, strict=True
                 )
-                if assignment == i and abs(center - peak) <= stroke_height * 1.35
+                if assignment == i and abs(center - peak) <= tolerance
             ]
             segments = [row]
             if split_labels and row:
                 segments = [[]]
                 right = 0
-                for y, x in sorted(row, key=lambda box: box[1].start):
+                for index, y, x in sorted(row, key=lambda box: box[2].start):
                     if segments[-1] and x.start - right > max(
                         stroke_height * 4, width * 0.08
                     ):
                         segments.append([])
-                    segments[-1].append((y, x))
+                    segments[-1].append((index, y, x))
                     right = max(right, x.stop)
             for segment in segments:
                 if len(segment) < 2:
                     continue
-                top = min(y.start for y, _ in segment)
-                bottom = max(y.stop for y, _ in segment)
-                edge = min(x.start for _, x in segment)
-                far_edge = max(x.stop for _, x in segment)
+                top = min(y.start for _, y, _ in segment)
+                bottom = max(y.stop for _, y, _ in segment)
+                edge = min(x.start for _, _, x in segment)
+                far_edge = max(x.stop for _, _, x in segment)
                 if far_edge - edge < (bottom - top) * 1.3:
                     continue
                 padding = max(3, round(stroke_height * 0.24))
-                crop = adjusted[
-                    max(region.top, top - padding) : min(
-                        region.bottom, bottom + padding
+                bounds = (
+                    slice(
+                        max(region.top, top - padding),
+                        min(region.bottom, bottom + padding),
                     ),
-                    max(region.left, edge - padding) : min(
-                        region.right, far_edge + padding
+                    slice(
+                        max(region.left, edge - padding),
+                        min(region.right, far_edge + padding),
                     ),
-                ]
+                )
+                crop = adjusted[bounds]
+                if peak in close_lines:
+                    # Keep this row's glyphs even where their crop overlaps another row.
+                    selected = np.isin(
+                        labels[bounds], [index for index, _, _ in segment]
+                    )
+                    crop = np.where(
+                        ndimage.binary_dilation(selected, iterations=2), crop, 255
+                    )
                 lines.append(Image.fromarray(crop.astype(np.uint8)).convert("RGB"))
     return lines[:MAX_LINES], uncertain or len(lines) > MAX_LINES
 
@@ -277,13 +383,14 @@ def recognize_page(page):
         results = sample
     results += read_lines(lines[len(results) :]) if len(results) < len(lines) else []
     # Keep stronger lines for indexing and flag uncertain pages for review.
-    text = "\n".join(line for line, score in results if line and score >= 0.57)
+    indexed_lines = [line for line, score in results if line and score >= 0.57]
+    text = "\n".join(indexed_lines)
     confidences = [score for line, score in results if line]
     warning = (
         uncertain
         or not confidences
         or median(confidences) < 0.84
         or sum(score < 0.70 for score in confidences) > len(confidences) / 4
-        or len(confidences) < len(lines) * 0.80
+        or len(indexed_lines) < len(lines) * 0.80
     )
     return HandwritingResult(text, bool(warning))

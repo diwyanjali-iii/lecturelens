@@ -56,6 +56,7 @@ def test_reads_table_cells_row_by_row_between_heading_and_footer():
     regions, uncertain, split_labels = ordered_regions(ink, horizontal, vertical, 13)
 
     assert order_at(regions, [(115, 36), *centers, (69, 376)]) == list(range(11))
+    assert not any(region.irregular_cell for region in regions)
     assert uncertain
     assert not split_labels
 
@@ -109,3 +110,117 @@ def test_sideways_ocr_reuses_the_winning_decoded_lines(monkeypatch):
         f"Recognized line {width}" for width in range(40, 46)
     ]
     assert not result.needs_review
+
+
+def test_merges_table_cells_only_in_a_row_without_a_divider():
+    ink = np.zeros((430, 600), dtype=bool)
+    horizontal, vertical = np.zeros_like(ink), np.zeros_like(ink)
+    for y in (48, 115, 225, 295):
+        horizontal[y, 45:546] = True
+    vertical[48:296, (45, 545)] = True
+    vertical[115:208, 240] = True
+    vertical[225:296, 240] = True
+    ink[72:89, 115:472] = True
+    for y in (146, 252):
+        ink[y : y + 13, 68:210] = True
+        ink[y : y + 13, 264:485] = True
+
+    regions, uncertain, split_labels = ordered_regions(ink, horizontal, vertical, 16)
+
+    assert order_at(
+        regions, [(125, 78), (360, 78), (86, 150), (280, 150), (86, 258), (280, 258)]
+    ) == [0, 0, 1, 2, 3, 4]
+    assert all(region.irregular_cell for region in regions)
+    assert uncertain
+    assert not split_labels
+
+
+def test_isolates_open_diagram_labels_and_retains_spatial_order():
+    ink = np.zeros((450, 610), dtype=bool)
+    horizontal, vertical = np.zeros_like(ink), np.zeros_like(ink)
+    for left, right in ((50, 230), (330, 545)):
+        horizontal[80, left : right + 1] = True
+        horizontal[205, left : right + 1] = True
+        vertical[80:206, left] = True
+        ink[109:123, left + 30 : right - 18] = True
+        ink[151:163, left + 30 : right - 33] = True
+    horizontal[141, 231:330] = True
+    ink[310:326, 120:490] = True
+
+    regions, uncertain, split_labels = ordered_regions(ink, horizontal, vertical, 14)
+
+    assert order_at(
+        regions, [(89, 112), (89, 155), (375, 112), (375, 155), (155, 315)]
+    ) == [0, 0, 1, 1, 2]
+    assert uncertain
+    assert not split_labels
+
+
+def test_recovers_close_lines_with_distinct_component_centers():
+    votes = np.zeros(160, dtype=float)
+    votes[[44, 45, 46, 59, 60, 61, 105, 106, 107]] = (8, 19, 8, 7, 18, 8, 9, 22, 7)
+
+    peaks, close_lines = handwriting.line_peaks(votes, 21)
+
+    assert peaks.tolist() == [45, 60, 106]
+    assert close_lines == {45, 60}
+
+
+def test_flags_lost_text_when_too_many_lines_are_discarded(monkeypatch):
+    lines = [Image.new("RGB", (48, 15))] * 9
+    monkeypatch.setattr(handwriting, "deskew_angle", lambda strength: (0, False))
+    monkeypatch.setattr(handwriting, "line_images", lambda strength: (lines, False))
+    monkeypatch.setattr(
+        handwriting,
+        "read_lines",
+        lambda crops: [("Recognized text", 0.98)] * 7 + [("Unreliable text", 0.55)] * 2,
+    )
+    with pymupdf.open() as pdf:
+        result = handwriting.recognize_page(pdf.new_page(width=80, height=60))
+
+    assert len(result.text.splitlines()) == 7
+    assert result.needs_review
+
+
+def test_uses_short_divider_detected_inside_an_irregular_table_row():
+    ink = np.zeros((430, 600), dtype=bool)
+    horizontal, vertical = np.zeros_like(ink), np.zeros_like(ink)
+    for y in (48, 115, 225, 295):
+        horizontal[y, 45:546] = True
+    vertical[48:296, (45, 545)] = True
+    vertical[48:225, 240] = True
+    for y in (70, 146, 252):
+        ink[y : y + 13, 68:210] = True
+        ink[y : y + 13, 264:485] = True
+    raw_ink = ink | horizontal | vertical
+    raw_ink[242:295, 240] = True
+
+    regions, _, _ = ordered_regions(ink, horizontal, vertical, 16, ink=raw_ink)
+
+    assert order_at(
+        regions, [(86, 75), (280, 75), (86, 150), (280, 150), (86, 258), (280, 258)]
+    ) == [0, 1, 2, 3, 4, 5]
+
+
+def test_uses_repeated_line_spacing_to_join_strokes_from_the_same_line():
+    votes = np.zeros(650, dtype=float)
+    votes[[135, 167, 198, 229, 283, 349, 414, 476, 532]] = 15
+
+    peaks, close_lines = handwriting.line_peaks(votes, 23)
+
+    assert peaks.tolist() == [151, 213, 283, 349, 414, 476, 532]
+    assert close_lines == {151, 213}
+
+
+def test_short_note_uses_ink_contrast_instead_of_white_page_margins():
+    strength = np.zeros((420, 1000), dtype=np.int16)
+    for x in range(250, 550, 18):
+        strength[200:218, x : x + 8] = 110
+
+    lines, uncertain = handwriting.line_images(strength)
+    assert len(lines) == 1
+    assert not uncertain
+
+    lines, uncertain = handwriting.line_images(strength // 7)
+    assert len(lines) == 1
+    assert uncertain
