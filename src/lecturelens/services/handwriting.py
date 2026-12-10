@@ -1,5 +1,6 @@
 """Prepare photographed handwriting for local, line-by-line recognition."""
 
+import logging
 from dataclasses import dataclass
 from functools import lru_cache
 from itertools import pairwise
@@ -15,6 +16,10 @@ from lecturelens.services.handwriting_layout import ordered_regions
 MODEL = "microsoft/trocr-base-handwritten"
 MAX_PAGE_EDGE = 1600
 MAX_LINES = 80
+LINE_BATCH_SIZE = 8
+
+logger = logging.getLogger(__name__)
+_metal_failed = False
 
 
 @dataclass(frozen=True)
@@ -25,14 +30,14 @@ class HandwritingResult:
 
 # Reuse the local TrOCR model across OCR requests in the same process.
 @lru_cache(maxsize=1)
-def handwriting_model():
+def handwriting_model(device="cpu"):
     from transformers import TrOCRProcessor, VisionEncoderDecoderModel
 
     processor = TrOCRProcessor.from_pretrained(MODEL, local_files_only=True)
     model = VisionEncoderDecoderModel.from_pretrained(
         MODEL, local_files_only=True, use_safetensors=True
     )
-    return processor, model.eval()
+    return processor, model.eval().to(device)
 
 
 def ink_strength(image):
@@ -222,21 +227,23 @@ def line_images(strength):
     gain = min(14, max(4, 215 / max(17, hi)))
     adjusted = 255 - np.clip((strength - max(3, threshold * 0.48)) * gain, 0, 255)
     adjusted[~ndimage.binary_dilation(body, iterations=2)] = 255
-    # Find line centers from ink components, then crop each segment with a small margin.
+    # Precompute geometry once, then group each component into its nearest line.
+    x_centers = np.array([(x.start + x.stop) / 2 for _, _, x in boxes])
+    y_centers = np.array([(y.start + y.stop) / 2 for _, y, _ in boxes])
+    integer_centers = y_centers.astype(int)
+    widths = np.array([x.stop - x.start for _, _, x in boxes])
     for region in regions:
-        relevant = [
-            (index, y, x)
-            for index, y, x in boxes
-            if region.left <= (x.start + x.stop) / 2 < region.right
-            and region.top <= (y.start + y.stop) / 2 < region.bottom
-        ]
-        if not relevant:
-            continue
-        centers = np.asarray(
-            [(y.start + y.stop) // 2 for _, y, _ in relevant], dtype=int
+        inside = np.flatnonzero(
+            (x_centers >= region.left)
+            & (x_centers < region.right)
+            & (y_centers >= region.top)
+            & (y_centers < region.bottom)
         )
-        weights = np.sqrt([x.stop - x.start for _, _, x in relevant])
-        votes = np.bincount(centers, weights=weights, minlength=height)
+        if not inside.size:
+            continue
+        relevant = [boxes[index] for index in inside]
+        centers = integer_centers[inside]
+        votes = np.bincount(centers, weights=np.sqrt(widths[inside]), minlength=height)
         peaks, close_lines = line_peaks(votes, stroke_height)
         if region.irregular_cell:
             peaks, joined = join_cell_peaks(peaks, relevant, centers, stroke_height)
@@ -244,16 +251,24 @@ def line_images(strength):
         uncertain |= bool(close_lines)
         if not peaks.size:
             continue
-        closest = np.abs(centers[:, None] - peaks).argmin(axis=1)
-        for i, peak in enumerate(peaks):
+
+        # Binary search uses the sorted peaks and assigns ties to the earlier row.
+        after = np.searchsorted(peaks, centers).clip(0, len(peaks) - 1)
+        before = (after - 1).clip(min=0)
+        closest = np.where(
+            np.abs(centers - peaks[before]) <= np.abs(centers - peaks[after]),
+            before,
+            after,
+        )
+        rows = [[] for _ in peaks]
+        for component, assignment, center in zip(
+            relevant, closest, centers, strict=True
+        ):
+            peak = peaks[assignment]
             tolerance = stroke_height * (1.75 if peak in close_lines else 1.35)
-            row = [
-                (index, y, x)
-                for (index, y, x), assignment, center in zip(
-                    relevant, closest, centers, strict=True
-                )
-                if assignment == i and abs(center - peak) <= tolerance
-            ]
+            if abs(center - peak) <= tolerance:
+                rows[assignment].append(component)
+        for peak, row in zip(peaks, rows, strict=True):
             segments = [row]
             if split_labels and row:
                 segments = [[]]
@@ -294,23 +309,55 @@ def line_images(strength):
                     crop = np.where(
                         ndimage.binary_dilation(selected, iterations=2), crop, 255
                     )
+                if len(lines) == MAX_LINES:
+                    return lines, True
                 lines.append(Image.fromarray(crop.astype(np.uint8)).convert("RGB"))
-    return lines[:MAX_LINES], uncertain or len(lines) > MAX_LINES
+    return lines, uncertain
+
+
+def handwriting_device():
+    import torch
+
+    return "mps" if not _metal_failed and torch.backends.mps.is_available() else "cpu"
 
 
 def read_lines(lines):
     if not lines:
         return []
 
+    global _metal_failed
+    device = handwriting_device()
+    try:
+        return read_lines_on_device(lines, device)
+    except (RuntimeError, NotImplementedError) as error:
+        if device == "cpu":
+            raise
+        # Retry the whole batch on CPU, keeping the output complete and ordered.
+        # Skip Metal on subsequent pages if this process cannot use it reliably.
+        _metal_failed = True
+        handwriting_model.cache_clear()
+        logger.warning("Handwriting OCR switched to CPU after a Metal error: %s", error)
+    return read_lines_on_device(lines, "cpu")
+
+
+def read_lines_on_device(lines, device):
     import torch
 
-    processor, model = handwriting_model()
-    readings = []
-    for offset in range(0, len(lines), 8):
-        inputs = processor(images=lines[offset : offset + 8], return_tensors="pt")
+    processor, model = handwriting_model(device)
+    # Generation waits for the longest line in each batch. Batch similarly
+    # shaped crops together, then put the transcriptions back in reading order.
+    order = list(range(len(lines)))
+    if len(lines) > LINE_BATCH_SIZE:
+        order.sort(key=lambda index: lines[index].width / lines[index].height)
+    readings = [("", 0.0)] * len(lines)
+    for offset in range(0, len(order), LINE_BATCH_SIZE):
+        indices = order[offset : offset + LINE_BATCH_SIZE]
+        inputs = processor(
+            images=[lines[index] for index in indices], return_tensors="pt"
+        )
         with torch.inference_mode():
             output = model.generate(
-                inputs.pixel_values,
+                inputs.pixel_values.to(device),
                 max_new_tokens=64,
                 num_beams=1,
                 use_cache=True,
@@ -337,9 +384,8 @@ def read_lines(lines):
             ).exp()
             scores = scores.masked_fill(count == 0, 0).tolist()
         decoded = processor.batch_decode(output.sequences, skip_special_tokens=True)
-        readings.extend(
-            (text.strip(), score) for text, score in zip(decoded, scores, strict=True)
-        )
+        for index, text, score in zip(indices, decoded, scores, strict=True):
+            readings[index] = text.strip(), score
     return readings
 
 

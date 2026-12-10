@@ -224,3 +224,141 @@ def test_short_note_uses_ink_contrast_instead_of_white_page_margins():
     lines, uncertain = handwriting.line_images(strength // 7)
     assert len(lines) == 1
     assert uncertain
+
+
+def test_reads_stacked_tables_with_different_columns_in_page_order():
+    ink = np.zeros((630, 620), dtype=bool)
+    horizontal, vertical = np.zeros_like(ink), np.zeros_like(ink)
+    positions = [(190, 30)]
+    ink[26:39, 150:485] = True
+    for xs, ys in (
+        ((45, 210, 536), (80, 156, 233)),
+        ((68, 343, 566), (343, 420, 500)),
+    ):
+        if ys[0] > 300:
+            ink[280:292, 150:485] = True
+            positions.append((190, 286))
+        for y in ys:
+            horizontal[y, xs[0] : xs[-1] + 1] = True
+        for x in xs:
+            vertical[ys[0] : ys[-1] + 1, x] = True
+        for y in ys[:-1]:
+            for x in xs[:-1]:
+                ink[y + 29 : y + 43, x + 20 : x + 88] = True
+                positions.append((x + 36, y + 35))
+
+    regions, uncertain, split_labels = ordered_regions(ink, horizontal, vertical, 14)
+
+    assert order_at(regions, positions) == list(range(len(positions)))
+    assert regions[1].left == 45
+    assert regions[6].left == 68
+    assert uncertain
+    assert not split_labels
+
+
+def test_keeps_tall_diagram_box_together_next_to_two_short_boxes():
+    ink = np.zeros((590, 660), dtype=bool)
+    horizontal, vertical = np.zeros_like(ink), np.zeros_like(ink)
+    for bounds in [(65, 100, 280, 455), (365, 105, 605, 220), (365, 290, 605, 427)]:
+        left, top, right, bottom = bounds
+        horizontal[[top, bottom], left : right + 1] = True
+        vertical[top : bottom + 1, [left, right]] = True
+        ink[top + 26 : top + 39, left + 25 : right - 25] = True
+    ink[340:356, 100:239] = True
+    ink[25:41, 115:480] = True
+    ink[480:494, 124:489] = True
+    horizontal[150, 280:365] = True
+
+    regions, uncertain, split_labels = ordered_regions(ink, horizontal, vertical, 14)
+
+    assert order_at(
+        regions, [(156, 30), (145, 132), (145, 348), (413, 138), (413, 319), (200, 489)]
+    ) == [0, 1, 1, 2, 3, 4]
+    assert uncertain
+    assert not split_labels
+
+
+def test_keeps_column_order_through_a_spanning_section_heading():
+    ink = np.zeros((620, 720), dtype=bool)
+    for y in (35, 272, 539):
+        ink[y : y + 15, 110:601] = True
+    for y in (106, 140, 170, 340, 374, 407):
+        ink[y : y + 13, 43:304] = True
+        ink[y : y + 13, 422:667] = True
+    blank = np.zeros_like(ink)
+
+    regions, _, _ = ordered_regions(ink, blank, blank, 14)
+
+    assert order_at(
+        regions,
+        [
+            (250, 41),
+            (64, 110),
+            (64, 175),
+            (442, 110),
+            (442, 175),
+            (250, 278),
+            (64, 346),
+            (64, 411),
+            (442, 346),
+            (442, 411),
+            (250, 545),
+        ],
+    ) == [0, 1, 1, 2, 2, 3, 4, 4, 5, 5, 6]
+
+
+def test_batches_similar_crops_without_changing_reading_order(monkeypatch):
+    from types import SimpleNamespace
+
+    import torch
+
+    widths = [15, 2, 14, 3, 13, 4, 12, 5, 11, 6, 10, 7, 9, 8]
+    batches = []
+
+    class Processor:
+        tokenizer = SimpleNamespace(all_special_ids=[0])
+
+        def __call__(self, *, images, return_tensors):
+            ids = [image.width for image in images]
+            batches.append(ids)
+            return SimpleNamespace(pixel_values=torch.tensor(ids))
+
+        def batch_decode(self, sequences, *, skip_special_tokens):
+            return [f"Line {token}" for _, token in sequences.tolist()]
+
+    class Model:
+        def generate(self, ids, **kwargs):
+            return SimpleNamespace(
+                sequences=torch.stack((torch.zeros_like(ids), ids), dim=1),
+                scores=[torch.nn.functional.one_hot(ids, num_classes=16).float()],
+            )
+
+    monkeypatch.setattr(
+        handwriting, "handwriting_model", lambda device: (Processor(), Model())
+    )
+    monkeypatch.setattr(handwriting, "handwriting_device", lambda: "cpu")
+    results = handwriting.read_lines([Image.new("RGB", (width, 5)) for width in widths])
+
+    assert batches == [list(range(2, 10)), list(range(10, 16))]
+    assert [text for text, _ in results] == [f"Line {width}" for width in widths]
+
+
+def test_retries_metal_failure_on_cpu_and_keeps_later_pages_on_cpu(monkeypatch):
+    import torch
+
+    attempted = []
+    monkeypatch.setattr(handwriting, "_metal_failed", False)
+    monkeypatch.setattr(torch.backends.mps, "is_available", lambda: True)
+
+    def recognize(crops, device):
+        attempted.append(device)
+        if device == "mps":
+            raise RuntimeError("Metal failed")
+        return [("recognized line", 0.95)] * len(crops)
+
+    monkeypatch.setattr(handwriting, "read_lines_on_device", recognize)
+    for _ in range(2):
+        assert handwriting.read_lines([Image.new("RGB", (48, 15))]) == [
+            ("recognized line", 0.95)
+        ]
+    assert attempted == ["mps", "cpu", "cpu"]

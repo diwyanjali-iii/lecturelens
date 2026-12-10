@@ -1,7 +1,7 @@
 """Order handwriting regions before passing individual lines to TrOCR."""
 
 from dataclasses import dataclass
-from itertools import pairwise
+from itertools import combinations, pairwise
 
 import numpy as np
 from scipy import ndimage
@@ -184,6 +184,44 @@ def open_box_regions(body, horizontal, vertical, stroke):
     return nodes
 
 
+def staggered_diagram_regions(nodes, body, stroke):
+    """Keep each diagram box whole when a tall box spans several label rows."""
+    height, width = body.shape
+    outside = [Region(0, height, 0, width)]
+    for node in nodes:
+        remainder = []
+        for area in outside:
+            top, bottom = max(area.top, node.top), min(area.bottom, node.bottom)
+            left, right = max(area.left, node.left), min(area.right, node.right)
+            if top >= bottom or left >= right:
+                remainder.append(area)
+                continue
+            remainder.extend(
+                (
+                    Region(area.top, top, area.left, area.right),
+                    Region(top, bottom, area.left, left),
+                    Region(top, bottom, right, area.right),
+                    Region(bottom, area.bottom, area.left, area.right),
+                )
+            )
+        outside = [area for area in remainder if area.crop(body).any()]
+
+    # Outside text is ordered by where its ink starts within each rectangle.
+    # Slightly uneven box tops still belong to the same diagram row.
+    entries = [(node.top, node.left, node) for node in nodes]
+    for area in outside:
+        ys = np.flatnonzero(area.crop(body).any(axis=1))
+        entries.append((area.top + ys[0], area.left, area))
+    rows = []
+    for top, left, area in sorted(entries, key=lambda entry: entry[:2]):
+        if not rows or top > rows[-1][0][0] + stroke:
+            rows.append([])
+        rows[-1].append((top, left, area))
+    return [
+        area for row in rows for _, _, area in sorted(row, key=lambda entry: entry[1])
+    ]
+
+
 def diagram_regions(body, horizontal, vertical, stroke):
     """Read closed figure boxes in spatial order, retaining surrounding prose."""
     outline = ndimage.binary_dilation(horizontal | vertical, iterations=4)
@@ -226,7 +264,15 @@ def diagram_regions(body, horizontal, vertical, stroke):
         edge = 0
         for node in sorted(band, key=lambda region: region.left):
             if node.left < edge:
-                return []
+                if any(
+                    a.left < b.right
+                    and b.left < a.right
+                    and a.top < b.bottom
+                    and b.top < a.bottom
+                    for a, b in combinations(nodes, 2)
+                ):
+                    return []
+                return staggered_diagram_regions(nodes, body, stroke)
             regions.append(Region(top, bottom, edge, node.left))
             regions.append(Region(top, bottom, node.left, node.right))
             edge = node.right
@@ -236,24 +282,61 @@ def diagram_regions(body, horizontal, vertical, stroke):
     return [region for region in regions if region.crop(body).any()]
 
 
+def separate_table_bands(horizontal, vertical, stroke):
+    """Find disjoint ruled tables before treating all crossings as one grid."""
+    active = vertical.any(axis=1)
+    bands = []
+    for top, bottom in runs(active):
+        if bands and top - bands[-1][1] <= stroke:
+            bands[-1] = (bands[-1][0], bottom)
+        else:
+            bands.append((top, bottom))
+
+    substantial = [(top, bottom) for top, bottom in bands if bottom - top >= stroke * 3]
+    if len(substantial) < 2:
+        return []
+    tables = []
+    for top, bottom in substantial:
+        start = max(0, top - 3)
+        stop = min(len(active), bottom + 3)
+        rows, columns = rule_axes(horizontal[start:stop], vertical[start:stop], stroke)
+        if rows:
+            tables.append(([row + start for row in rows], columns))
+    return tables if len(tables) > 1 else []
+
+
 def ordered_regions(body, horizontal, vertical, stroke, *, ink=None):
     """Keep prose column-major, tables row-major, and isolate diagram labels."""
     height, width = body.shape
     page = Region(0, height, 0, width)
-    rows, columns = rule_axes(horizontal, vertical, stroke)
-    # Visit table cells row by row and keep surrounding prose in the reading sequence.
-    if rows:
-        top, bottom = rows[0], rows[-1]
-        left, right = columns[0], columns[-1]
-        band = (
-            Region(0, top, 0, width),
-            Region(top, bottom, 0, left),
-            *table_cells(
-                vertical, rows, columns, stroke, vertical if ink is None else ink
-            ),
-            Region(top, bottom, right, width),
-            Region(bottom, height, 0, width),
-        )
+    tables = separate_table_bands(horizontal, vertical, stroke)
+    if not tables:
+        rows, columns = rule_axes(horizontal, vertical, stroke)
+        tables = [(rows, columns)] if rows else []
+    # Keep headings and prose between separate tables in page order. Each table
+    # can have its own column widths and its own row dividers.
+    if tables:
+        band = []
+        cursor = 0
+        for rows, columns in tables:
+            top, bottom = rows[0], rows[-1]
+            left, right = columns[0], columns[-1]
+            band.extend(
+                (
+                    Region(cursor, top, 0, width),
+                    Region(top, bottom, 0, left),
+                    *table_cells(
+                        vertical,
+                        rows,
+                        columns,
+                        stroke,
+                        vertical if ink is None else ink,
+                    ),
+                    Region(top, bottom, right, width),
+                )
+            )
+            cursor = bottom
+        band.append(Region(cursor, height, 0, width))
         return [region for region in band if region.crop(body).any()], True, False
 
     # Disjoint regions with both horizontal and vertical rules are likely boxed
@@ -273,21 +356,23 @@ def ordered_regions(body, horizontal, vertical, stroke, *, ink=None):
 
     def split(region, remaining):
         ink = region.crop(body)
-        populated = np.flatnonzero(ink.sum(axis=0) >= 2)
+        column_ink = ink.sum(axis=0)
+        populated = np.flatnonzero(column_ink >= 2)
         if not populated.size:
             return [region]
         if drawing or remaining == 0:
             return [region]
         left, right = int(populated[0]), int(populated[-1]) + 1
         span = right - left
-        total = ink.sum()
+        cumulative_columns = np.r_[0, column_ink.cumsum()]
+        total = cumulative_columns[-1]
         gaps = [
             (a, b)
-            for a, b in runs(ink.sum(axis=0) <= 2)
+            for a, b in runs(column_ink <= 2)
             if a >= left + span * 0.22
             and b <= right - span * 0.22
             and b - a >= max(span * 0.035, stroke * 1.5)
-            and min(ink[:, :a].sum(), ink[:, b:].sum()) > total * 0.20
+            and min(cumulative_columns[a], total - cumulative_columns[b]) > total * 0.20
             and has_multiple_lines(ink[:, :a])
             and has_multiple_lines(ink[:, b:])
         ]
@@ -306,14 +391,17 @@ def ordered_regions(body, horizontal, vertical, stroke, *, ink=None):
 
         # A full-width heading or section break can conceal the columns below.
         # Split substantial whitespace, but only retain the cut if it finds columns.
+        row_ink = ink.sum(axis=1)
+        cumulative_rows = np.r_[0, row_ink.cumsum()]
         breaks = [
             (a, b)
-            for a, b in runs(ink.sum(axis=1) <= 1)
+            for a, b in runs(row_ink <= 1)
             if b - a >= stroke * 1.45
-            and min(ink[:a].sum(), ink[b:].sum()) > total * 0.06
+            and min(cumulative_rows[a], total - cumulative_rows[b]) > total * 0.06
         ]
-        if breaks:
-            a, b = max(breaks, key=lambda item: item[1] - item[0])
+        # Several headings or section gaps can conceal the gutter. Try a few
+        # cuts, keeping the first that actually reveals independent columns.
+        for a, b in sorted(breaks, key=lambda item: item[0] - item[1])[:3]:
             top = split(
                 Region(region.top, region.top + a, region.left, region.right),
                 remaining - 1,
@@ -325,6 +413,29 @@ def ordered_regions(body, horizontal, vertical, stroke, *, ink=None):
             if len(top) + len(bottom) > 2:
                 return top + bottom
         return [region]
+
+    if not drawing:
+        # Page-wide headings can hide several independent gutters. First test
+        # well-separated text blocks, and keep their order if at least two
+        # blocks contain columns on either side of a full-width passage.
+        occupied = body.sum(axis=1) > 1
+        spaces = [
+            (top, bottom)
+            for top, bottom in runs(~occupied)
+            if top > 0 and bottom < height and bottom - top >= stroke * 2.15
+        ]
+        if 2 <= len(spaces) <= 10:
+            starts = [0, *(bottom for _, bottom in spaces)]
+            stops = [*(top for top, _ in spaces), height]
+            blocks = [
+                split(Region(top, bottom, 0, width), 1)
+                for top, bottom in zip(starts, stops, strict=True)
+            ]
+            columns = [index for index, block in enumerate(blocks) if len(block) > 1]
+            if len(columns) >= 2 and any(
+                len(block) == 1 for block in blocks[columns[0] + 1 : columns[-1]]
+            ):
+                return [part for block in blocks for part in block], True, False
 
     regions = split(page, 3)
     return regions, bool(drawing or len(regions) > 1), bool(drawing)
