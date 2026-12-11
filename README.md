@@ -1,6 +1,6 @@
 # LectureLens
 
-LectureLens is a local study app for searching lecture materials by meaning. Create an account on your computer, organize lectures into modules, then ask a question to retrieve passages with their source filenames and locations. Search within one module or across your entire library. Open cited PDF pages and PowerPoint slides directly from search results.
+LectureLens is a local study app that searches your lecture materials and cites the sources it finds. Create an account on your computer, organize lectures into modules, and ask a question within one module or across your library. Open cited PDF pages and PowerPoint slides directly from search results.
 
 ## Quick start on macOS
 
@@ -32,7 +32,7 @@ The sync command creates a folder called `.venv` with the exact package versions
 uv run python -c 'from sentence_transformers import CrossEncoder, SentenceTransformer; SentenceTransformer("sentence-transformers/all-MiniLM-L6-v2"); CrossEncoder("cross-encoder/ms-marco-MiniLM-L6-v2")'
 ```
 
-LectureLens combines keyword matches with MiniLM embeddings and uses the cross-encoder to rank the best candidates. Both models run locally after setup. If only the embedding model is cached, hybrid search still runs. The first search rebuilds old embeddings to include lecture and slide titles.
+The main **Search** box uses keyword matches. Related sources use embeddings, with MiniLM as the default. The search evaluation combines embeddings and keyword matches and can rerank results with the cross-encoder. The models run locally after setup.
 
 To compare BGE embeddings, cache the alternative model and start the app with `LECTURELENS_EMBEDDING_MODEL=bge`:
 
@@ -41,7 +41,7 @@ uv run python -c 'from sentence_transformers import SentenceTransformer; Sentenc
 LECTURELENS_EMBEDDING_MODEL=bge uv run python -m lecturelens.web
 ```
 
-Switching embedding models rebuilds the vectors on the next search.
+Switching embedding models rebuilds the vector index the next time LectureLens needs it.
 
 ### 4. Launch LectureLens
 
@@ -56,13 +56,13 @@ Keep Terminal open and visit [the local LectureLens app](http://127.0.0.1:8765/)
 1. Create a plain-text file named `queues.txt` containing the sentence “A queue removes items in the order they arrived.”
 2. In LectureLens, add a module named **Algorithms** with the code **CS101**.
 3. Select the module, open **Upload lectures**, attach the file, and choose **Import files**. You can select multiple files at once. Each title comes from its filename without the extension. Use **Rename** on a lecture card to change its title.
-4. Ask **Which data structure is first in, first out?** Look for the saved sentence and its source file in the result. To search more than one module, select **All modules**. Choose **Open page** on a PDF result or **Open slide** on a PowerPoint result to see its cited location.
+4. Ask **What is a queue?** Look for the saved sentence and its source file in the result. To search more than one module, select **All modules**. Expand a PDF or PowerPoint citation to open the cited page or slide.
 
 ## Optional setup for PowerPoint, images, and recordings
 
-**PowerPoint slides:** Install [LibreOffice](https://www.libreoffice.org/download/download-libreoffice/) for a visual preview of cited PPTX slides. LectureLens looks for the macOS application or the `soffice` command. When rendering is unavailable, **Open slide** shows the cited slide's extracted text.
+**PowerPoint slides.** Install LibreOffice for full visual previews of cited PPTX slides. LectureLens looks for the macOS application or the `soffice` command. If neither is available, the preview can show extracted text or display an image-only slide with a single embedded image. [LibreOffice downloads](https://www.libreoffice.org/download/download-libreoffice/)
 
-**English OCR:** To read text in images and image-only PDF slides, install the English Tesseract language data. On macOS:
+**Printed-text OCR.** To read printed text in scans, install the English Tesseract language data. On macOS, run the following commands.
 
 ```bash
 mkdir -p "$HOME/.local/share/lecturelens/tessdata"
@@ -70,7 +70,7 @@ curl -fL https://raw.githubusercontent.com/tesseract-ocr/tessdata_fast/4.1.0/eng
   -o "$HOME/.local/share/lecturelens/tessdata/eng.traineddata"
 ```
 
-Select **Read image-only PDF pages** when importing a scanned PDF. If you already use `TESSDATA_PREFIX`, it should point to the directory containing `eng.traineddata`.
+When importing a print scan, turn off **Read handwriting on image-only pages and slides** and select **Use printed-text OCR if handwriting OCR is off**. If you already use `TESSDATA_PREFIX`, it should point to the directory containing `eng.traineddata`.
 
 **Audio and video:** Cache the Whisper Base speech model before importing recordings:
 
@@ -82,14 +82,15 @@ PDF imports support up to 100 pages per file. LectureLens also extracts text fro
 
 ## Answers, importing, and backups
 
-- **Search** matches your question against words in your selected lectures. It shows one short definition or excerpt from the source. Expand its citation to open the original page, copy the citation, or download the file.
+- **Search** shows a short, cited answer when the selected references support one. When the answer is unavailable, each matching keyword can have its own card with a short cited excerpt. Expand a citation to open the source, copy the citation, or download the file.
 - **Upload lectures** reads the source files and queues embeddings in the background. Progress appears on the lecture cards. **Replace or run OCR** can re-index a lecture from a replacement file or run OCR on its existing scan, preserving the lecture title.
-- Image-only PDF pages are flagged. Printed OCR can flag pages with little usable text. On macOS with the Command Line Tools installed, handwriting OCR uses Apple Vision locally. LectureLens falls back to TrOCR when Vision is unavailable or finds no usable lines. To use the TrOCR fallback, cache the model once:
+- LectureLens reads embedded text directly from PDF pages and PPTX slides. Handwriting OCR is enabled by default for image-only pages, image-only slides with embedded pictures, and standalone images. On macOS with the Command Line Tools installed, handwriting OCR uses Apple Vision locally. LectureLens falls back to TrOCR when Vision is unavailable or finds no usable lines. To use the TrOCR fallback, cache the model once.
 
   ```bash
   uv run python -c 'from lecturelens.services.handwriting import MODEL; from huggingface_hub import snapshot_download; snapshot_download(MODEL, allow_patterns=["*.json", "*.txt", "*.model", "model.safetensors"])'
   ```
 
+- **Review handwriting** shows the source beside editable OCR text. Saving updates search for that page or slide and preserves the original upload and citation.
 - Set `LECTURELENS_PDF_PAGE_LIMIT` when launching the app to change the 100-page default, up to 1,000 pages.
 - **Settings** switches between cached embedding models. Use **Download backup** to save a ZIP with your modules, original files and indexed passages. **Restore backup** merges it into the signed-in library and skips duplicates by file hash.
 
