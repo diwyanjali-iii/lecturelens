@@ -346,9 +346,9 @@ def _candidates(conn, module_id, question, limit, filters):
     return [by_id[passage_id] for passage_id in order[:limit]], best_cosine >= cutoff
 
 
-def keyword_passages(conn, module_id, question, *, filters=UNFILTERED):
+def keyword_passages(conn, module_id, question, *, filters=UNFILTERED, expand=True):
     """Find passages by document words within the current library scope."""
-    query = keyword_query(expand_query(question))
+    query = keyword_query(expand_query(question) if expand else question)
     if not query:
         return []
     scope, params = filters.scope(module_id)

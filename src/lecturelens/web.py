@@ -34,7 +34,9 @@ from lecturelens.services.answers import (
     LocalAnswerUnavailable,
     definition_from_passages,
     excerpt_from_matches,
+    fallback_keywords,
     generate_answer,
+    keyword_excerpts,
 )
 from lecturelens.services.backup import (
     MAX_MATERIAL_BYTES,
@@ -521,6 +523,11 @@ def create_app(database: Path = Path("lectures.db"), *, background_indexing=True
             if parameters
             else None
         )
+        excerpts = (
+            [(number, text, None) for number, text in answer.claims]
+            if answer and answer.claims
+            else keyword_excerpts(question, results or ())
+        )
         notes = {}
         for hit in results or ():
             source = sources.get(hit["document_id"])
@@ -540,6 +547,7 @@ def create_app(database: Path = Path("lectures.db"), *, background_indexing=True
             results=results,
             no_confident_match=no_confident_match,
             answer=answer,
+            excerpts=excerpts,
             by_id=sources,
             catalogue=catalogue,
             file_types=types,
@@ -893,6 +901,14 @@ def create_app(database: Path = Path("lectures.db"), *, background_indexing=True
                                 )
                     else:
                         answer = excerpt_from_matches(question, hits)
+            if answer is None or not answer.claims:
+                hits = keyword_passages(
+                    conn,
+                    module_id,
+                    " ".join(fallback_keywords(question)),
+                    filters=filters,
+                    expand=False,
+                )
             if with_answer:
                 # Keep the generated answer for reload and Back navigation without resubmitting the form.
                 view = remember_page(
@@ -939,7 +955,7 @@ def create_app(database: Path = Path("lectures.db"), *, background_indexing=True
         return filename, data
 
     # Extract passages and collect OCR warnings, headings, and media timestamps.
-    def decode_material(filename, data, ocr, handwritten):
+    def decode_material(filename, data, ocr, handwritten, *, keep_embedded=False):
         slide_titles, timestamps = {}, {}
         report = OCRReport()
         try:
@@ -955,6 +971,11 @@ def create_app(database: Path = Path("lectures.db"), *, background_indexing=True
         except PDFPageLimitError as exc:
             raise HTTPException(413, str(exc)) from exc
         except OCRSetupError as exc:
+            if keep_embedded and Path(filename).suffix.lower() in {".pdf", ".pptx"}:
+                native = decode_material(filename, data, False, False)
+                if any(text.strip() for _, text in native[1]):
+                    # Keep embedded text searchable when the optional recognizer is unavailable.
+                    return native
             if ocr or handwritten:
                 raise HTTPException(400, str(exc)) from exc
             return "File", [], None, OCRReport(), {}
@@ -1005,7 +1026,7 @@ def create_app(database: Path = Path("lectures.db"), *, background_indexing=True
     def save_material(conn, module_id, material, title, ocr, handwritten):
         filename, data = read_upload(material)
         unit, pages, headings, report, timestamps = decode_material(
-            filename, data, ocr, handwritten
+            filename, data, ocr, handwritten, keep_embedded=True
         )
         default_title = Path(filename).stem.strip() or filename
         with conn:
@@ -1511,10 +1532,29 @@ def create_app(database: Path = Path("lectures.db"), *, background_indexing=True
                 (doc_id,),
             ).fetchone()
             words, passage = preview_match(conn, doc_id, slide_number, match, q)
+            stored_ocr = conn.execute(
+                "SELECT text FROM handwriting_pages WHERE document_id=? AND page_number=?",
+                (doc_id, slide_number),
+            ).fetchone()
+            indexed_text = (
+                (
+                    stored_ocr["text"]
+                    if stored_ocr is not None
+                    else review_text(conn, doc_id, slide_number, None)
+                )
+                if row
+                else ""
+            )
         if row is None or Path(row["filename"]).suffix.lower() != ".pptx":
             raise HTTPException(404, "Slide unavailable.")
 
-        _, slides = extract_material(row["filename"], row["original"], False)
+        pictures = {slide_number: []}
+        _, slides = extract_material(
+            row["filename"],
+            row["original"],
+            False,
+            slide_preview_pictures=pictures if not text_only else None,
+        )
         if not 1 <= slide_number <= len(slides):
             raise HTTPException(404, "Slide unavailable.")
 
@@ -1522,9 +1562,19 @@ def create_app(database: Path = Path("lectures.db"), *, background_indexing=True
         if not text_only:
             options = {"words": words, "passage": passage} if words or passage else {}
             image = powerpoint_slide_image(row["original"], slide_number, **options)
+            if image is None and len(pictures[slide_number]) == 1:
+                # A single embedded scan can be shown even without LibreOffice.
+                try:
+                    with image_pdf(pictures[slide_number][0], 1) as pdf:
+                        image = page_image(pdf[0])
+                except (OSError, EOFError, ValueError, RuntimeError):
+                    pass
             if image is not None:
                 return Response(image, media_type="image/png", headers=headers)
-        return JSONResponse({"text": slides[slide_number - 1][1]}, headers=headers)
+        return JSONResponse(
+            {"text": slides[slide_number - 1][1].strip() or indexed_text},
+            headers=headers,
+        )
 
     # Honor byte-range requests so the browser can jump to a cited timestamp.
     @app.get("/files/{doc_id}/media")

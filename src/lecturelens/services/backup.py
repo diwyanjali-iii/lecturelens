@@ -290,7 +290,7 @@ def _restore_material(conn, module_id, item, data):
         or any(p.page_number > item.page_count for p in item.passages)
         or any(
             p.page_number > item.page_count
-            or item.unit not in {"Page", "Image"}
+            or item.unit not in {"Page", "Image", "Slide"}
             or (p.weak and p.corrected)
             or (item.mode != "handwriting" and not p.corrected)
             for p in item.handwriting_pages

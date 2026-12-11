@@ -65,6 +65,31 @@ def image_only(page, text):
     return not text and bool(page.get_image_info())
 
 
+def recognize_scan(page, *, handwritten):
+    """Read a page without embedded text and report whether to review the result."""
+    needs_review = False
+    if handwritten:
+        from lecturelens.services.handwriting import recognize_page
+
+        try:
+            result = recognize_page(page)
+        except OSError as exc:
+            raise OCRSetupError(
+                "Cache the local handwriting model before using handwriting OCR."
+            ) from exc
+        text = result.text
+        needs_review = result.needs_review
+    else:
+        text = page.get_text(textpage=printed_textpage(page))
+    text = clean_ocr(text)
+    visible = [c for c in text if not c.isspace()]
+    return text, (
+        needs_review
+        or len(visible) < 12
+        or sum(c.isalnum() for c in visible) < len(visible) * 0.55
+    )
+
+
 def extract_pdf_pages(
     pdf_path: str | Path | bytes,
     *,
@@ -80,8 +105,6 @@ def extract_pdf_pages(
         if isinstance(pdf_path, bytes)
         else pymupdf.open(pdf_path)
     )
-    if report is not None:
-        report.mode = "handwriting" if handwritten else "printed" if ocr else "off"
     with opened as document:
         if max_pages is not None and document.page_count > max_pages:
             raise PDFPageLimitError(document.page_count, max_pages)
@@ -91,28 +114,11 @@ def extract_pdf_pages(
             if image_only(page, text):
                 if report is not None:
                     report.scanned.append(page_number)
-                needs_review = False
-                if handwritten:
-                    from lecturelens.services.handwriting import recognize_page
-
-                    try:
-                        result = recognize_page(page)
-                        text = clean_ocr(result.text)
-                        needs_review = result.needs_review
-                    except OSError as exc:
-                        raise OCRSetupError(
-                            "Cache the local handwriting model before using handwriting OCR."
-                        ) from exc
-                elif ocr:
-                    recognized = printed_textpage(page)
-                    text = clean_ocr(page.get_text(textpage=recognized))
-                if report is not None and (ocr or handwritten):
-                    visible = [c for c in text if not c.isspace()]
-                    if (
-                        needs_review
-                        or len(visible) < 12
-                        or sum(c.isalnum() for c in visible) < len(visible) * 0.55
-                    ):
-                        report.weak.append(page_number)
+                if ocr or handwritten:
+                    text, weak = recognize_scan(page, handwritten=handwritten)
+                    if report is not None:
+                        report.mode = "handwriting" if handwritten else "printed"
+                        if weak:
+                            report.weak.append(page_number)
             pages.append((page_number, text))
     return pages

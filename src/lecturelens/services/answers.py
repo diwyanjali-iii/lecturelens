@@ -70,10 +70,10 @@ def definition_from_passages(question, passages, *, reviewed_positions=()):
     term = _definition_term(question)
     if not term:
         return None
+    topic = re.escape(term)
     definition = re.compile(
-        r"(?<!\w)"
-        + re.escape(term)
-        + r"\s*(?:[→:–—-]|\b(?:is|are|means|refers to)\b)\s+",
+        rf"(?<!\w)(?:in\s+(?:an?\s+)?{topic}\s*,|"
+        rf"{topic}\s*(?:[→:–—-]|\b(?:is|are|means|refers to)\b))\s+",
         re.IGNORECASE,
     )
     end_of_definition = re.compile(
@@ -117,8 +117,115 @@ def _word_forms(word):
     return forms
 
 
+_REQUEST_WORDS = {
+    "define", "describe", "explain", "meaning", "please", "tell", "list",
+    "part", "parts", "component", "components", "example", "examples",
+}  # fmt: skip
+
+
+def fallback_keywords(question):
+    words = keyword_terms(question)
+    return [word for word in words if word not in _REQUEST_WORDS] or words
+
+
+def keyword_excerpts(question, passages):
+    """Choose a short source excerpt for each keyword found in the references."""
+    keywords = {word: _word_forms(word) for word in fallback_keywords(question)}
+    query_forms = set().union(*keywords.values())
+    originals = {word.casefold(): word for word in TOKEN.findall(question)}
+    candidates = {}
+    for number, hit in enumerate(passages, 1):
+        for segment in re.split(r"(?<=[.!?])\s+|\n+|\s+[•▪]\s*", hit["content"]):
+            sentence = " ".join(segment.split())
+            # Center long extracts near the actual match, including matches late in a chunk.
+            starts = {0}
+            if len(sentence) > 240:
+                for token in TOKEN.finditer(sentence):
+                    if token.start() > 65 and (
+                        _word_forms(token[0].casefold()) & query_forms
+                    ):
+                        boundary = sentence.find(" ", token.start() - 65, token.start())
+                        starts.add(boundary + 1 if boundary != -1 else token.start())
+            for start in sorted(starts):
+                excerpt = shorten(sentence[start:], width=240, placeholder="…")
+                forms = {
+                    form
+                    for word in TOKEN.findall(excerpt.casefold())
+                    for form in _word_forms(word)
+                }
+                matched = tuple(word for word in keywords if forms & keywords[word])
+                if matched:
+                    candidates.setdefault(excerpt, (number, matched))
+
+    results = []
+    used = set()
+    for word in keywords:
+        excerpt = max(
+            (text for text, (_, matched) in candidates.items() if word in matched),
+            key=lambda text: (
+                len(candidates[text][1]),
+                text.endswith((".", "!", "?")),
+                text not in used,
+            ),
+            default=None,
+        )
+        if excerpt is not None:
+            number, _ = candidates[excerpt]
+            results.append((number, excerpt, originals[word]))
+            used.add(excerpt)
+    return results
+
+
+_ATTRIBUTES = r"benefits?|advantages?|strengths?|drawbacks?|disadvantages?|limitations?"
+_POSITIVE = r"benefits?|advantages?|strengths?"
+_NEGATIVE = r"drawbacks?|disadvantages?|limitations?"
+
+
+def _attribute_excerpt(question, passages):
+    """Match a topic and its requested section in a compact lecture excerpt."""
+    request = re.fullmatch(
+        rf"(?:(?:what (?:is|are)|list|give me)\s+)?(?:the\s+)?"
+        rf"(?P<label>{_ATTRIBUTES})\s+of\s+(?P<topic>[^?]+)\??",
+        " ".join(question.split()),
+        flags=re.IGNORECASE,
+    )
+    if request is None:
+        return None
+    topic = re.escape(request["topic"].strip())
+    label = (
+        _POSITIVE
+        if re.fullmatch(_POSITIVE, request["label"], re.IGNORECASE)
+        else _NEGATIVE
+    )
+    # Indexes made before the handwriting editor flatten slide and PDF line breaks.
+    # Match both a native line break and an inline section heading in those indexes.
+    heading = re.compile(
+        rf"(?<!\w)(?:{topic}\s*(?:[:–—-]\s*)?(?:{label})\b"
+        rf"|(?:{label})\s+of\s+{topic}\b)[ \t]*"
+        rf"(?::[ \t]*|(?=\r?\n))\s*",
+        re.IGNORECASE,
+    )
+    section_end = re.compile(
+        rf"\s+(?:{_ATTRIBUTES}|examples?|summary)\s*:"
+        rf"|\n\s*\n",
+        re.IGNORECASE,
+    )
+    for number, hit in enumerate(passages, 1):
+        match = heading.search(hit["content"])
+        if match is None:
+            continue
+        body = section_end.split(hit["content"][match.end() :], maxsplit=1)[0].strip()
+        if len(body.split()) >= 2:
+            excerpt = shorten(match[0] + body, width=250, placeholder="")
+            return ((number, excerpt),)
+    return ()
+
+
 def excerpt_from_matches(question, passages, *, model_unavailable=False, rejected=0):
     """Quote one short passage with enough of the question's words in context."""
+    attribute = _attribute_excerpt(question, passages)
+    if attribute is not None:
+        return Answer(attribute, rejected, bool(attribute), model_unavailable)
     subject = _definition_term(question)
     keywords = keyword_terms(subject or question)
     terms = [
@@ -126,7 +233,6 @@ def excerpt_from_matches(question, passages, *, model_unavailable=False, rejecte
         for word in keywords
         if word not in {"define", "describe", "explain", "meaning", "please", "tell"}
     ]
-    minimum = min(len(terms), max(3, (len(terms) + 1) // 2))
     subject_terms = TOKEN.findall(subject.casefold())
     subject_phrase = " ".join(subject_terms)
     phrase = " ".join(keywords)
@@ -149,7 +255,7 @@ def excerpt_from_matches(question, passages, *, model_unavailable=False, rejecte
                 coverage = sum(bool(forms & term) for term in terms)
                 score = (coverage, f" {phrase} " in f" {text_phrase} ")
                 if (
-                    coverage >= minimum
+                    coverage == len(terms)
                     and score > strongest
                     and len(excerpt.split()) >= 2
                 ):

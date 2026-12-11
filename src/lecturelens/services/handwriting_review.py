@@ -56,7 +56,7 @@ def review_pages(conn, source):
     if source["mode"] != "handwriting":
         # A printed OCR rerun keeps the pages that the user already corrected.
         numbers = sorted(number for number, row in stored.items() if row["corrected"])
-    elif len(stored) == source["scanned"] and stored:
+    elif source["unit"] == "Slide" or (len(stored) == source["scanned"] and stored):
         numbers = sorted(stored)
     elif source["unit"] == "Image":
         numbers = range(1, source["page_count"] + 1)

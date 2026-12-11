@@ -79,53 +79,63 @@
               {% endif %}
             </div>
           </div>
-          {% if answer %}
-            <section class="rounded-2xl border border-slate-200 bg-white p-4 dark:border-zinc-800 dark:bg-zinc-900" aria-label="Cited answer">
-              {% if answer.model_unavailable %}<p class="text-sm" role="status">Local AI is unavailable.</p>{% endif %}
-              {% for number, text in answer.claims %}
-                {% set match = results[number - 1] %}
-                {% set source = by_id.get(match.document_id) %}
-                <div class="space-y-2">
-                  <p class="break-words text-base leading-7">{{ text }}</p>
-                  {% if source %}
-                    <details class="answer-source">
-                      <summary class="cursor-pointer text-sm text-indigo-700 underline dark:text-indigo-300">
-                        {{ source.title }} · {{ source.unit }} {{ match.page_number }}
-                      </summary>
-                      <div class="mt-2 flex flex-wrap items-center gap-2">
-                        {{ open_source(source, match.page_number, match.id, question) }}
-                        {% if (source.unit == 'Page' and source.filename.lower().endswith('.pdf')) or (source.unit == 'Slide' and source.filename.lower().endswith('.pptx')) %}
-                          {{ note_button(source, match.page_number, notes.get(match.id), source.file_hash) }}
-                        {% endif %}
-                        {% if match.id in timestamps %}
-                          {% set start = timestamps[match.id] %}
-                          <button type="button" class="{{ secondary }}" data-media-url="/files/{{ source.id }}/media"
-                                  data-media-video="{{ 'true' if source.filename.rsplit('.', 1)[-1].lower() in ['m4v', 'mkv', 'mov', 'mp4', 'webm'] else 'false' }}"
-                                  data-media-start="{{ start }}" data-media-download="/files/{{ source.id }}"
-                                  data-citation-title="{{ source.title }} · {{ timestamp_label(start) }}" data-citation-file="{{ source.filename }}">
-                            {{ icon('play') }} Play from {{ timestamp_label(start) }}
-                          </button>
-                        {% endif %}
-                        <a href="/files/{{ source.id }}" class="{{ secondary }}">Download source</a>
-                        <a href="/study/related/{{ match.id }}" class="{{ secondary }}">Related sources</a>
-                        <button type="button" class="{{ secondary }}" data-copy-citation="{{ source.module_name }} – {{ source.title }}, {% if source.unit == 'Page' %}p. {{ match.page_number }}{% elif match.id in timestamps %}{{ timestamp_label(timestamps[match.id]) }}{% else %}{{ source.unit }} {{ match.page_number }}{% endif %}">
-                          {{ icon('copy') }} Copy citation
-                        </button>
-                        <p class="break-words text-xs text-slate-600 dark:text-zinc-400" data-copy-status role="status"></p>
-                      </div>
-                    </details>
-                  {% endif %}
-                </div>
+          {% set has_answer = answer and answer.claims %}
+          {% set answer_card = 'rounded-2xl border border-slate-200 bg-white p-4 dark:border-zinc-800 dark:bg-zinc-900' %}
+          <section class="space-y-3{% if has_answer %} {{ answer_card }}{% endif %}"
+                   aria-label="{{ 'Cited answer' if has_answer else 'Search results' }}">
+            {% if answer and answer.model_unavailable %}<p class="text-sm" role="status">Local AI is unavailable.</p>{% endif %}
+            {% if not has_answer %}
+              <div class="rounded-2xl border border-indigo-200 bg-indigo-50 p-4 dark:border-indigo-900 dark:bg-indigo-950" role="status">
+                <strong class="text-lg">The content is not available in the selected references.</strong>
+              </div>
+              {% if excerpts %}
+                <h3 class="text-sm font-semibold">Related keyword matches</h3>
               {% else %}
-                <p role="status">No direct answer found in your notes.</p>
-              {% endfor %}
-              {% if answer.rejected %}
-                <p class="mt-2 text-sm" role="status">Unverified claims were omitted ({{ answer.rejected }}).</p>
+                <p class="text-sm text-slate-600 dark:text-zinc-400">{{ 'No keywords from this question were found.' if no_confident_match or results else 'No searchable passages match these filters.' if filters.params() else 'There are no searchable passages in this selection yet.' }}</p>
               {% endif %}
-            </section>
-          {% else %}
-            <p class="rounded-2xl border border-dashed border-slate-200 p-6 text-sm text-slate-600 dark:border-zinc-800 dark:text-zinc-400">{{ 'No confident match. Try a more specific question or choose a different module.' if no_confident_match else 'No searchable passages match these filters.' if filters.params() else 'There are no searchable passages in this selection yet.' }}</p>
-          {% endif %}
+            {% endif %}
+            {% for number, text, keyword in excerpts %}
+              {% set match = results[number - 1] %}
+              {% set source = by_id.get(match.document_id) %}
+              <div class="space-y-2{% if keyword %} {{ answer_card }}{% endif %}">
+                {% if keyword %}
+                  <h4 class="break-words text-lg font-semibold">{{ keyword }}</h4>
+                {% endif %}
+                <p class="break-words text-base leading-7">{{ text }}</p>
+                {% if source %}
+                  <details class="answer-source">
+                    <summary class="cursor-pointer text-sm text-indigo-700 underline dark:text-indigo-300">
+                      {{ source.title }} · {{ source.unit }} {{ match.page_number }}
+                    </summary>
+                    <div class="mt-2 flex flex-wrap items-center gap-2">
+                      {{ open_source(source, match.page_number, match.id, question) }}
+                      {% if (source.unit == 'Page' and source.filename.lower().endswith('.pdf')) or (source.unit == 'Slide' and source.filename.lower().endswith('.pptx')) %}
+                        {{ note_button(source, match.page_number, notes.get(match.id), source.file_hash) }}
+                      {% endif %}
+                      {% if match.id in timestamps %}
+                        {% set start = timestamps[match.id] %}
+                        <button type="button" class="{{ secondary }}" data-media-url="/files/{{ source.id }}/media"
+                                data-media-video="{{ 'true' if source.filename.rsplit('.', 1)[-1].lower() in ['m4v', 'mkv', 'mov', 'mp4', 'webm'] else 'false' }}"
+                                data-media-start="{{ start }}" data-media-download="/files/{{ source.id }}"
+                                data-citation-title="{{ source.title }} · {{ timestamp_label(start) }}" data-citation-file="{{ source.filename }}">
+                          {{ icon('play') }} Play from {{ timestamp_label(start) }}
+                        </button>
+                      {% endif %}
+                      <a href="/files/{{ source.id }}" class="{{ secondary }}">Download source</a>
+                      <a href="/study/related/{{ match.id }}" class="{{ secondary }}">Related sources</a>
+                      <button type="button" class="{{ secondary }}" data-copy-citation="{{ source.module_name }} – {{ source.title }}, {% if source.unit == 'Page' %}p. {{ match.page_number }}{% elif match.id in timestamps %}{{ timestamp_label(timestamps[match.id]) }}{% else %}{{ source.unit }} {{ match.page_number }}{% endif %}">
+                        {{ icon('copy') }} Copy citation
+                      </button>
+                      <p class="break-words text-xs text-slate-600 dark:text-zinc-400" data-copy-status role="status"></p>
+                    </div>
+                  </details>
+                {% endif %}
+              </div>
+            {% endfor %}
+            {% if answer and answer.rejected %}
+              <p class="mt-2 text-sm" role="status">Unverified claims were omitted ({{ answer.rejected }}).</p>
+            {% endif %}
+          </section>
         </section>
       {% endif %}
 
@@ -227,7 +237,7 @@
             </div>
             <p id="index-progress-{{ doc.id }}" class="px-3 text-xs text-slate-600 dark:text-zinc-300" role="status"></p>
             {% if doc.scanned %}
-              <p class="px-3 pb-2 text-xs">{{ doc.scanned }} image-only page{{ '' if doc.scanned == 1 else 's' }}{% if doc.mode == 'off' %} · OCR available{% elif doc.weak %} · {{ doc.weak }} OCR page{{ ' needs' if doc.weak == 1 else 's need' }} review{% endif %}</p>
+              <p class="px-3 pb-2 text-xs">{{ doc.scanned }} image-only {{ 'slide' if doc.unit == 'Slide' else 'page' }}{{ '' if doc.scanned == 1 else 's' }}{% if doc.mode == 'off' %} · OCR available{% elif doc.weak %} · {{ doc.weak }} OCR {{ 'slide' if doc.unit == 'Slide' else 'page' }}{{ ' needs' if doc.weak == 1 else 's need' }} review{% endif %}</p>
             {% endif %}
           </li>
         {% else %}
@@ -260,11 +270,11 @@
       </label>
       <label class="flex items-start gap-2 text-sm text-slate-700 dark:text-zinc-300">
         <input type="checkbox" name="ocr" value="true" class="mt-1 size-4 accent-indigo-600">
-        Read image-only PDF pages
+        Use printed-text OCR if handwriting OCR is off
       </label>
       <label class="flex items-start gap-2 text-sm">
-        <input type="checkbox" name="handwritten" value="true" class="mt-1 size-4 accent-indigo-600">
-        Read handwriting in scanned pages or images
+        <input type="checkbox" name="handwritten" value="true" checked class="mt-1 size-4 accent-indigo-600">
+        Read handwriting on image-only pages and slides
       </label>
       <div class="flex justify-end gap-2">
         <button type="button" data-close-dialog class="{{ secondary }}">Cancel</button>
@@ -297,10 +307,10 @@
         <input type="file" name="material" class="{{ field }}">
       </label>
       <label class="flex items-start gap-2 text-sm">
-        <input name="ocr" type="checkbox" value="true"> Read image-only pages
+        <input name="ocr" type="checkbox" value="true"> Use printed-text OCR if handwriting OCR is off
       </label>
       <label class="flex items-start gap-2 text-sm">
-        <input name="handwritten" type="checkbox" value="true"> Read handwriting
+        <input name="handwritten" type="checkbox" value="true" checked> Read handwriting on image-only pages and slides
       </label>
       <button class="{{ primary }}">Re-index lecture</button>
     </form>

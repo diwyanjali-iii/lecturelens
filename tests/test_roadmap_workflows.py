@@ -12,6 +12,8 @@ import pymupdf
 import pytest
 from fastapi.testclient import TestClient
 from PIL import Image, ImageDraw, ImageFont
+from pptx import Presentation
+from pptx.util import Inches
 
 from lecturelens import accounts, web
 from lecturelens.db.connection import get_connection
@@ -96,6 +98,82 @@ def test_replacement_and_background_index_keep_the_lecture_id(client, tmp_path):
     assert client.get("/files/1").content == replacement
     assert "queues</span>" in client.get("/?module=DSA").text
     assert "highest priority" in client.get("/search?module=DSA&question=queue").text
+
+
+def test_mixed_upload_searches_native_text_and_handwritten_scans(client, monkeypatch):
+    signup(client)
+    post(client, "/modules", code="DSA", name="Algorithms")
+    assert 'name="handwritten" value="true" checked' in client.get("/?module=DSA").text
+    photo = BytesIO()
+    Image.new("RGB", (120, 100), "white").save(photo, format="PNG")
+    with pymupdf.open() as document:
+        page = document.new_page()
+        page.insert_text((72, 72), "A queue retrieves its oldest item first.")
+        page.insert_image(pymupdf.Rect(0, 100, 120, 200), stream=photo.getvalue())
+        document.new_page().insert_image(
+            pymupdf.Rect(0, 0, 120, 100), stream=photo.getvalue()
+        )
+        pdf = document.tobytes()
+    deck = Presentation()
+    slide = deck.slides.add_slide(deck.slide_layouts[0])
+    slide.shapes.title.text = "Linear Search"
+    slide.placeholders[1].text = (
+        "Benefits:\nEasy algorithm to understand\nArray can be in any order\n"
+        "Disadvantages:\nInefficient for large arrays"
+    )
+    slide.shapes.add_picture(BytesIO(photo.getvalue()), Inches(1), Inches(5))
+    scan = deck.slides.add_slide(deck.slide_layouts[6])
+    scan.shapes.add_picture(BytesIO(photo.getvalue()), Inches(1), Inches(1))
+    pptx = BytesIO()
+    deck.save(pptx)
+    readings = iter(
+        [
+            "Physical topology is the arrangement of devices and cables.",
+            "An adjacency matrix records which vertices are connected.",
+        ]
+    )
+    monkeypatch.setattr(
+        handwriting,
+        "recognize_page",
+        lambda page: handwriting.HandwritingResult(next(readings), False),
+    )
+    monkeypatch.setattr(web, "powerpoint_slide_image", lambda *args, **kwargs: None)
+    uploaded = client.post(
+        "/import",
+        data={
+            "module": "DSA",
+            "csrf": client.cookies["ll_csrf"],
+            "handwritten": "true",
+        },
+        files=[
+            ("material", ("mixed.pdf", pdf)),
+            ("material", ("mixed.pptx", pptx.getvalue())),
+        ],
+    )
+    assert uploaded.status_code == 200
+    assert next(readings, None) is None
+    assert client.get("/files/1").content == pdf
+    assert client.get("/files/2").content == pptx.getvalue()
+    for question, excerpt, citation in [
+        ("What is a queue?", "A queue retrieves", "/files/1/pages/1"),
+        ("What is physical topology?", "arrangement of devices", "/files/1/pages/2"),
+        (
+            "What are the benefits of linear search?",
+            "Array can be in any order",
+            "/files/2/slides/1",
+        ),
+        ("What is an adjacency matrix?", "vertices are connected", "/files/2/slides/2"),
+    ]:
+        result = client.get("/search", params={"question": question})
+        assert excerpt in result.text
+        assert f'data-citation-url="{citation}"' in result.text
+        assert "Inefficient for large arrays" not in result.text
+    assert client.get("/files/2/slides/2").headers["content-type"] == "image/png"
+    assert client.get("/files/2/slides/2?text_only=true").json() == {
+        "text": "An adjacency matrix records which vertices are connected."
+    }
+    assert "Original slide 2" in client.get("/files/2/handwriting").text
+    assert client.get("/files/2/handwriting?page_number=1").status_code == 404
 
 
 # Connect handwriting OCR warnings to indexed text and the cited page preview.
@@ -960,5 +1038,71 @@ def test_search_shows_only_the_answer_and_its_citation(client):
     unrelated = client.get(
         "/search", params={"module": "DSA", "question": "planetary topology"}
     )
-    assert "No direct answer found in your notes." in unrelated.text
-    assert "physical arrangement of devices and cables" not in unrelated.text
+    assert "The content is not available" in unrelated.text
+    assert "Related keyword matches" in unrelated.text
+    assert 'font-semibold">topology</h4>' in unrelated.text
+    assert "This extra material is only a source passage." not in unrelated.text
+
+
+def test_unanswered_question_shows_only_cited_keyword_matches(client, monkeypatch):
+    signup(client)
+    post(client, "/modules", code="DSA", name="Algorithms")
+    upload(
+        client,
+        "processor.pdf",
+        pdf_bytes("The CPU executes instructions. This sentence is unrelated."),
+    )
+    upload(
+        client,
+        "design.pdf",
+        pdf_bytes("Architecture specifies the computer's instruction set."),
+    )
+    upload(client, "unrelated.pdf", pdf_bytes("Spare parts are in stock."))
+    params = {"module": "DSA", "question": "CPU Architecture parts?"}
+    response = client.get("/search", params=params)
+    assert response.status_code == 200
+    assert re.search(
+        r'<div[^>]+role="status">\s*<strong[^>]*>'
+        r"The content is not available in the selected references\.</strong>\s*</div>",
+        response.text,
+    )
+    assert "Related keyword matches" in response.text
+    assert 'font-semibold">CPU</h4>' in response.text
+    assert 'font-semibold">Architecture</h4>' in response.text
+    assert ">parts</h4>" not in response.text
+    assert 'data-citation-url="/files/1/pages/1"' in response.text
+    assert 'data-citation-url="/files/2/pages/1"' in response.text
+    assert "The CPU executes instructions." in response.text
+    assert "This sentence is unrelated." not in response.text
+    assert "Spare parts are in stock." not in response.text
+
+    filtered = client.get("/search", params={**params, "lecture": 2})
+    assert 'font-semibold">Architecture</h4>' in filtered.text
+    assert "The CPU executes instructions." not in filtered.text
+    assert 'data-citation-url="/files/1/pages/1"' not in filtered.text
+
+    # The cited-answer route can still show keyword matches after semantic retrieval declines.
+    monkeypatch.setattr(web, "search_passages", lambda *args, **kwargs: [])
+    saved = post(client, "/answer", **params)
+    assert "The content is not available" in saved.text
+    assert 'font-semibold">CPU</h4>' in saved.text
+    assert 'data-citation-url="/files/2/pages/1"' in saved.text
+
+    upload(
+        client,
+        "storage.pdf",
+        pdf_bytes("The benefits of local storage include faster access to files."),
+    )
+    benefits = client.get(
+        "/search",
+        params={
+            "module": "DSA",
+            "question": "What are the benefits of imaginary hardware?",
+        },
+    )
+    assert "The content is not available" in benefits.text
+    assert 'font-semibold">benefits</h4>' in benefits.text
+    assert (
+        "The benefits of local storage include faster access to files." in benefits.text
+    )
+    assert 'data-citation-url="/files/4/pages/1"' in benefits.text

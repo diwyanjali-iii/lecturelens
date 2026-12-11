@@ -367,5 +367,7 @@ def test_search_distinguishes_weak_matches_from_an_empty_module(tmp_path, monkey
         )
         result = client.get("/search", params=params)
         assert result.status_code == 200
-        assert "No confident match" in result.text
+        assert "The content is not available" in result.text
+        assert "No keywords from this question were found." in result.text
+        assert "Related keyword matches" not in result.text
         assert "search-hit rounded" not in result.text

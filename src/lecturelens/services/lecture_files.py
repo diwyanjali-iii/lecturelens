@@ -11,7 +11,11 @@ from pathlib import Path
 
 import pymupdf
 
-from lecturelens.services.pdf_extractor import configured_page_limit, extract_pdf_pages
+from lecturelens.services.pdf_extractor import (
+    configured_page_limit,
+    extract_pdf_pages,
+    recognize_scan,
+)
 from lecturelens.services.workspace import MEDIA_TYPES
 
 
@@ -64,6 +68,31 @@ def image_pdf(data, page_number=None):
         yield pdf
 
 
+def powerpoint_shapes(shapes):
+    from pptx.enum.shapes import MSO_SHAPE_TYPE
+
+    for shape in shapes:
+        if shape.shape_type == MSO_SHAPE_TYPE.GROUP:
+            yield from powerpoint_shapes(shape.shapes)
+        else:
+            yield shape
+
+
+def slide_pictures(shapes):
+    from pptx.enum.shapes import MSO_SHAPE_TYPE
+
+    for shape in shapes:
+        if shape.shape_type in (MSO_SHAPE_TYPE.PICTURE, MSO_SHAPE_TYPE.LINKED_PICTURE):
+            # Linked images have no embedded bytes. Vector artwork is not a scan.
+            try:
+                image = shape.image
+                extension = image.ext
+            except (AttributeError, ValueError, KeyError):
+                continue
+            if extension in {"png", "jpg", "jpeg", "gif", "bmp", "tif", "tiff", "webp"}:
+                yield image.blob
+
+
 def extract_material(
     filename,
     data,
@@ -73,6 +102,7 @@ def extract_material(
     ocr_report=None,
     handwritten=False,
     timestamps=None,
+    slide_preview_pictures=None,
 ):
     """Return (unit label, numbered text). Unknown binaries remain downloadable."""
     suffix = Path(filename).suffix.lower()
@@ -107,22 +137,48 @@ def extract_material(
         return "Document", [(1, "\n".join(parts))]
     if suffix == ".pptx":
         from pptx import Presentation
-        from pptx.enum.shapes import MSO_SHAPE_TYPE
 
         # Read grouped shapes, text boxes, and tables in their slide order.
         def shape_text(shapes):
             for shape in shapes:
-                if shape.shape_type == MSO_SHAPE_TYPE.GROUP:
-                    yield from shape_text(shape.shapes)
-                elif shape.has_text_frame:
+                if shape.has_text_frame:
                     yield shape.text
                 elif shape.has_table:
                     for row in shape.table.rows:
-                        yield " | ".join(c.text for c in row.cells)
+                        cells = [c.text for c in row.cells]
+                        if any(cell.strip() for cell in cells):
+                            yield " | ".join(cells)
 
         pages = []
         for number, slide in enumerate(Presentation(stream).slides, 1):
-            text = "\n".join(shape_text(slide.shapes))
+            shapes = list(powerpoint_shapes(slide.shapes))
+            text = "\n".join(shape_text(shapes))
+            preview = (
+                slide_preview_pictures is not None and number in slide_preview_pictures
+            )
+            if not text.strip() and (
+                ocr or handwritten or ocr_report is not None or preview
+            ):
+                pictures = list(slide_pictures(shapes))
+                if pictures and ocr_report is not None:
+                    ocr_report.scanned.append(number)
+                if preview:
+                    slide_preview_pictures[number] = pictures
+                if pictures and (ocr or handwritten):
+                    recognized = []
+                    weak = False
+                    for picture in pictures:
+                        with image_pdf(picture, 1) as pdf:
+                            part, needs_review = recognize_scan(
+                                pdf[0], handwritten=handwritten
+                            )
+                        recognized.append(part)
+                        weak |= needs_review
+                    text = "\n".join(part for part in recognized if part)
+                    if ocr_report is not None:
+                        ocr_report.mode = "handwriting" if handwritten else "printed"
+                        if weak:
+                            ocr_report.weak.append(number)
             if slide_titles is not None:
                 title = slide.shapes.title
                 heading = title.text.strip() if title is not None else ""
