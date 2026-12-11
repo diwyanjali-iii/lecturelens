@@ -8,6 +8,8 @@ from textwrap import shorten
 from urllib.error import HTTPError, URLError
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 
+from lecturelens.services.search import TOKEN, keyword_terms
+
 DEFAULT_MODEL = "qwen2.5:0.5b"
 _MAX_RESPONSE = 64 * 1024
 # Require numbered citations and cap the local model response at three excerpts.
@@ -47,12 +49,118 @@ class Answer:
     claims: tuple[tuple[int, str], ...]
     rejected: int
     source_excerpt: bool = False
+    model_unavailable: bool = False
 
 
-def excerpt_from_best_match(passages) -> Answer:
-    """Quote the top search result when the local answer model is unavailable."""
-    excerpt = shorten(passages[0]["content"], width=600, placeholder="")
-    return Answer(((1, excerpt),) if excerpt else (), 0, source_excerpt=True)
+def _definition_term(question):
+    request = re.fullmatch(
+        r"(?:what (?:is|are)|define) (?:the |an? )?([^?]+)\??",
+        " ".join(question.split()),
+        flags=re.IGNORECASE,
+    )
+    if request:
+        term = request[1].strip()
+        if 1 <= len(term.split()) <= 7:
+            return term
+    return ""
+
+
+def definition_from_passages(question, passages, *, reviewed_positions=()):
+    """Prefer an explicit, cited definition when the question asks for a term."""
+    term = _definition_term(question)
+    if not term:
+        return None
+    definition = re.compile(
+        r"(?<!\w)"
+        + re.escape(term)
+        + r"\s*(?:[→:–—-]|\b(?:is|are|means|refers to)\b)\s+",
+        re.IGNORECASE,
+    )
+    end_of_definition = re.compile(
+        r"(?<=[.!?])(?=\s|$)|\n\s*(?=[-•*]|\(\d+\)|[A-Z][^\n→:]{0,35}[→:])"
+    )
+    ordered = sorted(
+        enumerate(passages, 1), key=lambda hit: hit[0] not in reviewed_positions
+    )
+    for number, passage in ordered:
+        source = passage["content"]
+        match = definition.search(source)
+        if match is None:
+            continue
+        tail = source[match.end() :]
+        end = end_of_definition.search(tail)
+        if end:
+            tail = tail[: end.start()]
+        else:
+            # Keep a wrapped definition short when the note has no punctuation.
+            tail = "\n".join(tail.splitlines()[:2])
+        words = " ".join(tail.split()).split()
+        if not 2 <= len(words) <= 40:
+            continue
+        quote = " ".join((match[0] + tail).split())
+        checked = verify_claims(
+            {"claims": [{"source": number, "text": quote}]}, passages
+        )
+        if checked.claims:
+            return Answer(checked.claims, 0, source_excerpt=True)
+    return None
+
+
+def _word_forms(word):
+    forms = {word}
+    if len(word) > 4 and word.endswith("ies"):
+        forms.add(word[:-3] + "y")
+    elif len(word) > 3 and word.endswith("s") and not word.endswith(("ss", "us", "is")):
+        forms.add(word[:-1])
+        if word.endswith(("ches", "shes", "xes", "zes", "sses", "oes")):
+            forms.add(word[:-2])
+    return forms
+
+
+def excerpt_from_matches(question, passages, *, model_unavailable=False, rejected=0):
+    """Quote one short passage with enough of the question's words in context."""
+    subject = _definition_term(question)
+    keywords = keyword_terms(subject or question)
+    terms = [
+        _word_forms(word)
+        for word in keywords
+        if word not in {"define", "describe", "explain", "meaning", "please", "tell"}
+    ]
+    minimum = min(len(terms), max(3, (len(terms) + 1) // 2))
+    subject_terms = TOKEN.findall(subject.casefold())
+    subject_phrase = " ".join(subject_terms)
+    phrase = " ".join(keywords)
+    strongest = (0, False)
+    chosen = ()
+    if terms:
+        for number, hit in enumerate(passages, 1):
+            for segment in re.split(
+                r"(?<=[.!?])\s+|\n\s*(?=[-•*]|\(\d+\))|\n\s*\n", hit["content"]
+            ):
+                excerpt = shorten(segment, width=250, placeholder="")
+                words = keyword_terms(excerpt)
+                text_phrase = " ".join(TOKEN.findall(excerpt.casefold()))
+                if (
+                    len(subject_terms) > 1
+                    and f" {subject_phrase} " not in f" {text_phrase} "
+                ):
+                    continue
+                forms = set().union(*(_word_forms(word) for word in words))
+                coverage = sum(bool(forms & term) for term in terms)
+                score = (coverage, f" {phrase} " in f" {text_phrase} ")
+                if (
+                    coverage >= minimum
+                    and score > strongest
+                    and len(excerpt.split()) >= 2
+                ):
+                    strongest = score
+                    chosen = ((number, excerpt),)
+    return Answer(
+        chosen,
+        rejected,
+        source_excerpt=bool(chosen),
+        model_unavailable=model_unavailable,
+    )
 
 
 def verify_claims(proposal, passages) -> Answer:

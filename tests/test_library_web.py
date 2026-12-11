@@ -196,11 +196,10 @@ def test_library_search_previews_the_cited_pdf_page(tmp_path, monkeypatch):
                 assert upload.status_code == 200
 
         results = client.get("/search", params={"question": "citation"})
-        assert (
-            "Algorithms citation" in results.text and "Systems citation" in results.text
-        )
+        assert "Algorithms citation" in results.text
+        assert "Systems citation" not in results.text
         assert 'data-citation-url="/files/1/pages/2"' in results.text
-        assert 'data-citation-url="/files/2/pages/2"' in results.text
+        assert 'data-citation-url="/files/2/pages/2"' not in results.text
         assert 'data-citation-title="A lecture · Page 2"' in results.text
         assert 'id="citation-page"' in results.text
 
@@ -210,6 +209,12 @@ def test_library_search_previews_the_cited_pdf_page(tmp_path, monkeypatch):
             and "Systems citation" not in scoped.text
         )
 
+        systems = client.get("/search", params={"question": "citation", "module": "S"})
+        assert (
+            "Systems citation" in systems.text
+            and "Algorithms citation" not in systems.text
+        )
+        assert 'data-citation-url="/files/2/pages/2"' in systems.text
         preview = client.get("/files/1/pages/2")
         assert preview.headers["content-type"] == "image/png"
         text = client.get("/files/1/pages/2?text_only=true")

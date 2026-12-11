@@ -11,7 +11,8 @@ from zipfile import BadZipFile, ZipFile
 from pydantic import BaseModel, Field
 
 from lecturelens.db.connection import ensure_chunk_headings
-from lecturelens.services.index_queue import enqueue
+from lecturelens.services.handwriting_review import MAX_REVIEW_TEXT
+from lecturelens.services.index_queue import enqueue, init_ingestion
 from lecturelens.services.workspace import (
     LectureFilters,
     init_workspace,
@@ -53,6 +54,13 @@ class SavedSearch(BaseModel):
     uploaded_through: str = Field(default="", max_length=10)
 
 
+class HandwritingPage(BaseModel):
+    page_number: int = Field(ge=1)
+    text: str = Field(max_length=MAX_REVIEW_TEXT)
+    weak: bool
+    corrected: bool
+
+
 class Material(BaseModel):
     filename: str = Field(min_length=1, max_length=255)
     title: str = Field(min_length=1, max_length=10_000)
@@ -69,6 +77,7 @@ class Material(BaseModel):
     )
     notes: list[Note] = Field(default_factory=list)
     timestamps: list[Timestamp] = Field(default_factory=list)
+    handwriting_pages: list[HandwritingPage] = Field(default_factory=list)
 
 
 class Module(BaseModel):
@@ -85,6 +94,7 @@ class LibraryBackup(BaseModel):
 
 def export_library(conn):
     init_workspace(conn)
+    init_ingestion(conn)
     spool = SpooledTemporaryFile(max_size=8 * 1024**2, mode="w+b")  # noqa: SIM115 -- the response owns the stream
     try:
         with conn, ZipFile(spool, "w") as archive:
@@ -150,6 +160,14 @@ def export_library(conn):
                                 (row["id"],),
                             )
                         ],
+                        handwriting_pages=[
+                            dict(page)
+                            for page in conn.execute(
+                                """SELECT page_number, text, weak, corrected FROM handwriting_pages
+                                   WHERE document_id=? ORDER BY page_number""",
+                                (row["id"],),
+                            )
+                        ],
                         passages=[
                             dict(chunk)
                             for chunk in conn.execute(
@@ -185,6 +203,7 @@ def export_library(conn):
 def import_library(conn, file):
     """Merge into the signed-in library atomically and queue new passages."""
     init_workspace(conn)
+    init_ingestion(conn)
     file.seek(0, 2)
     size = file.tell()
     file.seek(0)
@@ -270,6 +289,15 @@ def _restore_material(conn, module_id, item, data):
         or item.weak > item.scanned
         or any(p.page_number > item.page_count for p in item.passages)
         or any(
+            p.page_number > item.page_count
+            or item.unit not in {"Page", "Image"}
+            or (p.weak and p.corrected)
+            or (item.mode != "handwriting" and not p.corrected)
+            for p in item.handwriting_pages
+        )
+        or len({p.page_number for p in item.handwriting_pages})
+        != len(item.handwriting_pages)
+        or any(
             t.position > item.page_count or item.unit != "Segment"
             for t in item.timestamps
         )
@@ -311,6 +339,13 @@ def _restore_material(conn, module_id, item, data):
             [
                 (doc_id, p.page_number, p.chunk_index, p.content, p.heading)
                 for p in item.passages
+            ],
+        )
+        conn.executemany(
+            "INSERT INTO handwriting_pages VALUES (?, ?, ?, ?, ?)",
+            [
+                (doc_id, p.page_number, p.text, p.weak, p.corrected)
+                for p in item.handwriting_pages
             ],
         )
         if item.passages:

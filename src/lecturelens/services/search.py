@@ -14,6 +14,7 @@ from sqlite_vec import serialize_float32
 from lecturelens.db.connection import get_connection, init_db, init_search_index
 from lecturelens.services.document_store import insert_passages
 from lecturelens.services.lecture_files import extract_material
+from lecturelens.services.model_loading import MODEL_LOAD_LOCK
 from lecturelens.services.workspace import UNFILTERED, LectureFilters
 
 MINILM = "sentence-transformers/all-MiniLM-L6-v2"
@@ -35,35 +36,40 @@ TOKEN = re.compile(r"[^\W_]+", re.UNICODE)
 
 @lru_cache(maxsize=1)
 def _model():
-    from sentence_transformers import SentenceTransformer
+    with MODEL_LOAD_LOCK:
+        from sentence_transformers import SentenceTransformer
 
-    return SentenceTransformer(MINILM, local_files_only=True)
+        return SentenceTransformer(MINILM, local_files_only=True)
 
 
 @lru_cache(maxsize=1)
 def _bge_model():
-    from sentence_transformers import SentenceTransformer
+    with MODEL_LOAD_LOCK:
+        from sentence_transformers import SentenceTransformer
 
-    try:
-        return SentenceTransformer(BGE, local_files_only=True)
-    except OSError:
-        logging.getLogger(__name__).warning("BGE is unavailable locally. Using MiniLM.")
-        return None
+        try:
+            return SentenceTransformer(BGE, local_files_only=True)
+        except OSError:
+            logging.getLogger(__name__).warning(
+                "BGE is unavailable locally. Using MiniLM."
+            )
+            return None
 
 
 @lru_cache(maxsize=1)
 def _reranker():
-    from sentence_transformers import CrossEncoder
+    with MODEL_LOAD_LOCK:
+        from sentence_transformers import CrossEncoder
 
-    try:
-        return CrossEncoder(
-            RERANKER, max_length=384, local_files_only=True, device="cpu"
-        )
-    except OSError:
-        logging.getLogger(__name__).warning(
-            "Reranking is unavailable until the model is cached."
-        )
-        return None
+        try:
+            return CrossEncoder(
+                RERANKER, max_length=384, local_files_only=True, device="cpu"
+            )
+        except OSError:
+            logging.getLogger(__name__).warning(
+                "Reranking is unavailable until the model is cached."
+            )
+            return None
 
 
 def _encode(texts):
@@ -188,7 +194,7 @@ def _migrate_slides(conn, has_materials):
     conn.execute("INSERT INTO search_settings VALUES('slide_context', '1')")
 
 
-def _catalog(conn):
+def _catalog(conn, *, migrate=True):
     has_materials = (
         conn.execute(
             "SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'materials'"
@@ -204,11 +210,14 @@ def _catalog(conn):
     passages = f"FROM chunks c JOIN documents d ON d.id = c.document_id {join}"
 
     init_search_index(conn)
-    _migrate_slides(conn, has_materials)
+    if migrate:
+        _migrate_slides(conn, has_materials)
     return fields, passages
 
 
-def _prepare_vectors(conn, fields, passages, scope, params, max_chunks=-1):
+def _prepare_vectors(
+    conn, fields, passages, scope, params, max_chunks=-1, *, reset_stale=True
+):
     preference = conn.execute(
         "SELECT value FROM search_settings WHERE key='preferred_embedding'"
     ).fetchone()
@@ -230,6 +239,13 @@ def _prepare_vectors(conn, fields, passages, scope, params, max_chunks=-1):
     ).fetchone()
     # Clear stale vectors when the embedding model or input format changes.
     if index_key is None or index_key["value"] != model_key:
+        if (
+            not reset_stale
+            and conn.execute("SELECT 1 FROM vec_chunks LIMIT 1").fetchone()
+        ):
+            raise RuntimeError(
+                "The library search index is using a different embedding model."
+            )
         conn.execute("DELETE FROM vec_chunks")
         conn.execute(
             "INSERT OR REPLACE INTO search_settings VALUES('embedding', ?)",
@@ -264,6 +280,20 @@ def index_document_batch(conn, document_id, size=32):
             conn, fields, passages, "d.id = ?", (document_id,), size
         )
     return indexed < size
+
+
+def index_page(conn, document_id, page_number):
+    """Index a corrected page without migrating slides or rebuilding other vectors."""
+    with _index_transaction(conn):
+        fields, passages = _catalog(conn, migrate=False)
+        _prepare_vectors(
+            conn,
+            fields,
+            passages,
+            "d.id = ? AND c.page_number = ?",
+            (document_id, page_number),
+            reset_stale=False,
+        )
 
 
 def _candidates(conn, module_id, question, limit, filters):
@@ -314,6 +344,23 @@ def _candidates(conn, module_id, question, limit, filters):
     best_cosine = 1 - dense[0]["distance"] ** 2 / 2
     cutoff = BGE_MIN_COSINE if using_bge else MINILM_MIN_COSINE
     return [by_id[passage_id] for passage_id in order[:limit]], best_cosine >= cutoff
+
+
+def keyword_passages(conn, module_id, question, *, filters=UNFILTERED):
+    """Find passages by document words within the current library scope."""
+    query = keyword_query(expand_query(question))
+    if not query:
+        return []
+    scope, params = filters.scope(module_id)
+    with _index_transaction(conn):
+        fields, passages = _catalog(conn, migrate=False)
+        return conn.execute(
+            f"""SELECT {fields} {passages}
+                JOIN passage_fts ON passage_fts.rowid=c.id
+                WHERE {scope} AND passage_fts MATCH ?
+                ORDER BY bm25(passage_fts,1.0,1.2), c.id LIMIT 20""",
+            (*params, query),
+        ).fetchall()
 
 
 def search_passages(

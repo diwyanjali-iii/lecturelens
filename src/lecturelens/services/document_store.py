@@ -21,7 +21,15 @@ def import_pdf(
 
 
 def store_pages(
-    conn, module_id, filename, data, pages, *, backfill=False, slide_titles=None
+    conn,
+    module_id,
+    filename,
+    data,
+    pages,
+    *,
+    backfill=False,
+    slide_titles=None,
+    preserve_lines=False,
 ):
     file_hash = hashlib.sha256(data).hexdigest()
     # A savepoint keeps this import atomic even inside a caller's transaction.
@@ -51,6 +59,17 @@ def store_pages(
                         (document_id,),
                     )
                 }
+                if conn.execute(
+                    "SELECT 1 FROM sqlite_schema WHERE name='handwriting_pages'"
+                ).fetchone():
+                    stored_pages.update(
+                        row[0]
+                        for row in conn.execute(
+                            """SELECT page_number FROM handwriting_pages
+                               WHERE document_id=? AND corrected=1""",
+                            (document_id,),
+                        )
+                    )
                 new_pages = [
                     (number, text)
                     for number, text in pages
@@ -59,7 +78,9 @@ def store_pages(
         else:
             document_id = inserted[0]
             new_pages = pages
-        insert_passages(conn, document_id, new_pages, slide_titles)
+        insert_passages(
+            conn, document_id, new_pages, slide_titles, preserve_lines=preserve_lines
+        )
     except BaseException:
         conn.execute("ROLLBACK TO lecturelens_import")
         conn.execute("RELEASE lecturelens_import")
@@ -68,8 +89,12 @@ def store_pages(
     return document_id
 
 
-def insert_passages(conn, document_id, pages, slide_titles=None):
-    chunks = chunk_pages(pages, slides=slide_titles is not None)
+def insert_passages(
+    conn, document_id, pages, slide_titles=None, *, preserve_lines=False
+):
+    chunks = chunk_pages(
+        pages, slides=slide_titles is not None, preserve_lines=preserve_lines
+    )
     if not chunks:
         return
     ensure_chunk_headings(conn)

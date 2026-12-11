@@ -61,6 +61,10 @@ def printed_textpage(page):
     )
 
 
+def image_only(page, text):
+    return not text and bool(page.get_image_info())
+
+
 def extract_pdf_pages(
     pdf_path: str | Path | bytes,
     *,
@@ -84,7 +88,7 @@ def extract_pdf_pages(
         for page_number, page in enumerate(document, start=1):
             text = page.get_text().strip()
             # Run optional OCR only when the page has images and no embedded text.
-            if not text and page.get_image_info():
+            if image_only(page, text):
                 if report is not None:
                     report.scanned.append(page_number)
                 needs_review = False

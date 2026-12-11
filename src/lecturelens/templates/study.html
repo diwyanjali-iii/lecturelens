@@ -64,7 +64,7 @@
       {% else %}
         <section class="flex-1 space-y-3 py-6" aria-labelledby="matches-heading">
           <div class="flex flex-wrap items-center justify-between gap-2">
-            <h2 id="matches-heading" class="text-lg font-semibold tracking-tight">Matching passages</h2>
+            <h2 id="matches-heading" class="text-lg font-semibold tracking-tight">Answer</h2>
             <div class="flex flex-wrap gap-2">
               {% set filter_query = '?' ~ (filters.params()|urlencode) if filters.params() else '' %}
               {% if saved_search %}
@@ -77,92 +77,55 @@
                   <button class="{{ secondary }}">{{ icon('bookmark') }} Save search</button>
                 </form>
               {% endif %}
-              {% if results %}
-                <form method="post" action="/answer{{ filter_query }}">
-                  <input type="hidden" name="csrf" value="{{ csrf }}">
-                  <input type="hidden" name="question" value="{{ question }}">
-                  <input type="hidden" name="module" value="{{ active.code if active else '' }}">
-                  <button class="{{ secondary }}">{{ icon('sparkles') }} Build cited answer</button>
-                </form>
-              {% endif %}
             </div>
           </div>
-          {# Link the cited answer excerpts to their matching passage cards. -#}
           {% if answer %}
             <section class="rounded-2xl border border-slate-200 bg-white p-4 dark:border-zinc-800 dark:bg-zinc-900" aria-label="Cited answer">
-              <h3 class="font-semibold">Cited answer</h3>
-              {% if answer.source_excerpt %}
-                <p class="mt-2 text-sm" role="status">Local AI is unavailable. Showing the best matching lecture excerpt.</p>
-              {% endif %}
-              {% if answer.claims %}
-                <ul class="mt-2 space-y-2 text-sm leading-6">
-                  {% for number, text in answer.claims %}
-                    {% set match = results[number - 1] %}
-                    {% set citation = by_id.get(match.document_id) %}
-                    <li>“{{ text }}” {% if citation %}<a href="#hit-{{ match.id }}" class="text-indigo-700 underline dark:text-indigo-300">{{ citation.title }} · {{ citation.unit }} {{ match.page_number }}</a>{% endif %}</li>
-                  {% endfor %}
-                </ul>
+              {% if answer.model_unavailable %}<p class="text-sm" role="status">Local AI is unavailable.</p>{% endif %}
+              {% for number, text in answer.claims %}
+                {% set match = results[number - 1] %}
+                {% set source = by_id.get(match.document_id) %}
+                <div class="space-y-2">
+                  <p class="break-words text-base leading-7">{{ text }}</p>
+                  {% if source %}
+                    <details class="answer-source">
+                      <summary class="cursor-pointer text-sm text-indigo-700 underline dark:text-indigo-300">
+                        {{ source.title }} · {{ source.unit }} {{ match.page_number }}
+                      </summary>
+                      <div class="mt-2 flex flex-wrap items-center gap-2">
+                        {{ open_source(source, match.page_number, match.id, question) }}
+                        {% if (source.unit == 'Page' and source.filename.lower().endswith('.pdf')) or (source.unit == 'Slide' and source.filename.lower().endswith('.pptx')) %}
+                          {{ note_button(source, match.page_number, notes.get(match.id), source.file_hash) }}
+                        {% endif %}
+                        {% if match.id in timestamps %}
+                          {% set start = timestamps[match.id] %}
+                          <button type="button" class="{{ secondary }}" data-media-url="/files/{{ source.id }}/media"
+                                  data-media-video="{{ 'true' if source.filename.rsplit('.', 1)[-1].lower() in ['m4v', 'mkv', 'mov', 'mp4', 'webm'] else 'false' }}"
+                                  data-media-start="{{ start }}" data-media-download="/files/{{ source.id }}"
+                                  data-citation-title="{{ source.title }} · {{ timestamp_label(start) }}" data-citation-file="{{ source.filename }}">
+                            {{ icon('play') }} Play from {{ timestamp_label(start) }}
+                          </button>
+                        {% endif %}
+                        <a href="/files/{{ source.id }}" class="{{ secondary }}">Download source</a>
+                        <a href="/study/related/{{ match.id }}" class="{{ secondary }}">Related sources</a>
+                        <button type="button" class="{{ secondary }}" data-copy-citation="{{ source.module_name }} – {{ source.title }}, {% if source.unit == 'Page' %}p. {{ match.page_number }}{% elif match.id in timestamps %}{{ timestamp_label(timestamps[match.id]) }}{% else %}{{ source.unit }} {{ match.page_number }}{% endif %}">
+                          {{ icon('copy') }} Copy citation
+                        </button>
+                        <p class="break-words text-xs text-slate-600 dark:text-zinc-400" data-copy-status role="status"></p>
+                      </div>
+                    </details>
+                  {% endif %}
+                </div>
               {% else %}
-                <p class="mt-2 text-sm" role="status">The passages did not support a direct answer.</p>
-              {% endif %}
-              {% if answer and answer.rejected %}
+                <p role="status">No direct answer found in your notes.</p>
+              {% endfor %}
+              {% if answer.rejected %}
                 <p class="mt-2 text-sm" role="status">Unverified claims were omitted ({{ answer.rejected }}).</p>
               {% endif %}
             </section>
-          {% endif %}
-          {% for hit in results %}
-            {% set source = by_id.get(hit.document_id) %}
-            {% if source %}
-              {% set pdf_page_url = '/files/' ~ source.id ~ '/pages/' ~ hit.page_number
-                   if source.unit == 'Page' and source.filename.lower().endswith('.pdf') else '' %}
-              {% set powerpoint_slide_url = '/files/' ~ source.id ~ '/slides/' ~ hit.page_number
-                   if source.unit == 'Slide' and source.filename.lower().endswith('.pptx') else '' %}
-              {% set citation_url = pdf_page_url or powerpoint_slide_url %}
-              <article id="hit-{{ hit.id }}" class="search-hit rounded-2xl border border-slate-200 bg-white p-4 shadow-sm sm:p-5 dark:border-zinc-800 dark:bg-zinc-900">
-                <div class="min-w-0">
-                  <h3 class="lecture-title break-words text-base font-semibold tracking-tight">{{ source.title }}</h3>
-                  <p class="mt-1 break-words text-xs leading-5 text-slate-500 dark:text-zinc-400">{{ source.module_name }} ·
-                    <a class="rounded text-indigo-700 underline dark:text-indigo-300" href="/files/{{ source.id }}">{{ source.filename }}</a> · {{ source.unit }} {{ hit.page_number }}
-                  </p>
-                  <p class="mt-3 break-words text-sm leading-7 text-slate-700 dark:text-zinc-300">{{ hit.content }}</p>
-                  <div class="mt-3 flex flex-wrap gap-2">
-                    {{ open_source(source, hit.page_number, hit.id, question) }}
-                    {% if citation_url %}
-                      {{ note_button(source, hit.page_number, notes.get(hit.id), source.file_hash) }}
-                    {% endif %}
-                    {% if hit.id in timestamps %}
-                      {% set start = timestamps[hit.id] %}
-                      <button type="button" class="{{ secondary }}" data-media-url="/files/{{ source.id }}/media"
-                              data-media-video="{{ 'true' if source.filename.rsplit('.', 1)[-1].lower() in ['m4v', 'mkv', 'mov', 'mp4', 'webm'] else 'false' }}"
-                              data-media-start="{{ start }}" data-media-download="/files/{{ source.id }}"
-                              data-citation-title="{{ source.title }} · {{ timestamp_label(start) }}" data-citation-file="{{ source.filename }}">
-                        {{ icon('play') }} Play from {{ timestamp_label(start) }}
-                      </button>
-                    {% endif %}
-                    <a href="/study/related/{{ hit.id }}" class="{{ secondary }}">Related slides</a>
-                    <button type="button" class="{{ secondary }}" data-copy-citation="{{ source.module_name }} – {{ source.title }}, {% if source.unit == 'Page' %}p. {{ hit.page_number }}{% elif hit.id in timestamps %}{{ timestamp_label(timestamps[hit.id]) }}{% else %}{{ source.unit }} {{ hit.page_number }}{% endif %}">
-                      {{ icon('copy') }} Copy citation
-                    </button>
-                  </div>
-                  <p class="mt-1 break-words text-xs text-slate-600 dark:text-zinc-400" data-copy-status role="status"></p>
-                </div>
-                {# Lazy-load the in-card PDF image and keep the full viewer available. -#}
-                {% if pdf_page_url %}
-                  <details class="source-preview group mt-3 min-w-0" name="search-source">
-                    <summary class="inline-flex cursor-pointer items-center gap-2 rounded-lg bg-slate-100 px-3 py-2 text-sm font-medium text-indigo-700 hover:bg-indigo-50 dark:bg-zinc-800 dark:text-indigo-300 dark:hover:bg-indigo-950">
-                      {{ icon('eye') }} View source · Page {{ hit.page_number }}
-                      {{ icon('chevron', 'size-3.5 group-open:rotate-180') }}
-                    </summary>
-                    <img src="{{ pdf_page_url }}?{{ {'match': hit.id, 'q': question}|urlencode }}" loading="lazy"
-                         class="mt-3 h-auto w-full rounded-lg border border-slate-200 bg-white dark:border-zinc-800"
-                         alt="Page {{ hit.page_number }} of {{ source.title }}">
-                  </details>
-                {% endif %}
-              </article>
-            {% endif %}
           {% else %}
             <p class="rounded-2xl border border-dashed border-slate-200 p-6 text-sm text-slate-600 dark:border-zinc-800 dark:text-zinc-400">{{ 'No confident match. Try a more specific question or choose a different module.' if no_confident_match else 'No searchable passages match these filters.' if filters.params() else 'There are no searchable passages in this selection yet.' }}</p>
-          {% endfor %}
+          {% endif %}
         </section>
       {% endif %}
 
@@ -250,7 +213,11 @@
               </span>
               <span class="mt-0.5 text-slate-500 group-hover:text-indigo-600 dark:text-zinc-400 dark:group-hover:text-indigo-300">{{ icon('download', 'size-3.5') }}</span>
             </a>
-            <div class="flex justify-end px-3 pb-2">
+            <div class="flex flex-wrap justify-end px-3 pb-2">
+              {% if (doc.mode == 'handwriting' and doc.scanned) or doc.has_corrections %}
+                <a href="/files/{{ doc.id }}/handwriting" aria-label="Review handwriting for {{ doc.title }}"
+                   class="rounded-lg px-2 py-1 text-xs font-medium text-indigo-700 underline dark:text-indigo-300">Review handwriting</a>
+              {% endif %}
               <button type="button" data-open-dialog="rename-lecture" data-rename-url="/files/{{ doc.id }}/rename"
                       data-lecture-title="{{ doc.title }}" aria-label="Rename {{ doc.title }}"
                       class="rounded-lg px-2 py-1 text-xs font-medium text-indigo-700 hover:bg-indigo-50 dark:text-indigo-300 dark:hover:bg-indigo-950">Rename</button>

@@ -82,9 +82,9 @@ PDF imports support up to 100 pages per file. LectureLens also extracts text fro
 
 ## Answers, importing, and backups
 
-- **Build cited answer** selects short excerpts from search results using local Ollama. The app checks every excerpt against its cited passage and marks omitted unverified claims. Install [Ollama](https://ollama.com/download), start it with `OLLAMA_NO_CLOUD=1 ollama serve`, and run `ollama pull qwen2.5:0.5b` once. The app connects to the service on this computer. If Ollama is unavailable, the answer panel shows a clearly labeled excerpt and citation from the best search match.
+- **Search** matches your question against words in your selected lectures. It shows one short definition or excerpt from the source. Expand its citation to open the original page, copy the citation, or download the file.
 - **Upload lectures** reads the source files and queues embeddings in the background. Progress appears on the lecture cards. **Replace or run OCR** can re-index a lecture from a replacement file or run OCR on its existing scan, preserving the lecture title.
-- Image-only PDF pages are flagged. Printed OCR can flag pages with little usable text. To try handwriting OCR on horizontal, single-column notes, cache the model once:
+- Image-only PDF pages are flagged. Printed OCR can flag pages with little usable text. On macOS with the Command Line Tools installed, handwriting OCR uses Apple Vision locally. LectureLens falls back to TrOCR when Vision is unavailable or finds no usable lines. To use the TrOCR fallback, cache the model once:
 
   ```bash
   uv run python -c 'from lecturelens.services.handwriting import MODEL; from huggingface_hub import snapshot_download; snapshot_download(MODEL, allow_patterns=["*.json", "*.txt", "*.model", "model.safetensors"])'

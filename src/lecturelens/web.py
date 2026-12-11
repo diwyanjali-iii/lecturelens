@@ -32,7 +32,8 @@ from lecturelens.db.connection import get_connection, init_db, init_search_index
 from lecturelens.services.answers import (
     Answer,
     LocalAnswerUnavailable,
-    excerpt_from_best_match,
+    definition_from_passages,
+    excerpt_from_matches,
     generate_answer,
 )
 from lecturelens.services.backup import (
@@ -41,8 +42,16 @@ from lecturelens.services.backup import (
     import_library,
 )
 from lecturelens.services.document_store import insert_passages, store_pages
+from lecturelens.services.handwriting_review import (
+    MAX_REVIEW_TEXT,
+    record_handwriting,
+    review_pages,
+    review_text,
+    revision,
+    save_page_correction,
+)
 from lecturelens.services.index_queue import enqueue, init_ingestion, run_worker
-from lecturelens.services.lecture_files import extract_material
+from lecturelens.services.lecture_files import extract_material, image_pdf
 from lecturelens.services.pdf_extractor import (
     OCRReport,
     OCRSetupError,
@@ -52,6 +61,7 @@ from lecturelens.services.pdf_extractor import (
 from lecturelens.services.search import (
     BGE,
     expand_query,
+    keyword_passages,
     keyword_terms,
     related_sources,
     search_passages,
@@ -467,7 +477,9 @@ def create_app(database: Path = Path("lectures.db"), *, background_indexing=True
         if active:
             docs = conn.execute(
                 """SELECT d.id,d.filename,m.title,m.unit,count(c.id) AS passages,
-                       i.scanned, i.weak, i.mode
+                       i.scanned, i.weak, i.mode,
+                       EXISTS(SELECT 1 FROM handwriting_pages h WHERE h.document_id=d.id
+                              AND h.corrected=1) AS has_corrections
                 FROM documents d JOIN materials m ON m.document_id=d.id
                 LEFT JOIN chunks c ON c.document_id=d.id
                 LEFT JOIN ingestion_info i ON i.document_id=d.id
@@ -836,7 +848,8 @@ def create_app(database: Path = Path("lectures.db"), *, background_indexing=True
                     status=400,
                 )
             options = {"filters": filters} if filters.params() else {}
-            hits = search_passages(conn, module_id, question, **options)
+            retrieve = search_passages if with_answer else keyword_passages
+            hits = retrieve(conn, module_id, question, **options)
             if not with_answer:
                 record_search(
                     conn, question, search_parameters(question, module, filters)
@@ -851,13 +864,36 @@ def create_app(database: Path = Path("lectures.db"), *, background_indexing=True
                 ).fetchone()
                 is not None
             )
+            answer = None
+            if hits:
+                reviewed = {
+                    number
+                    for number, hit in enumerate(hits, 1)
+                    if conn.execute(
+                        """SELECT 1 FROM handwriting_pages
+                           WHERE document_id=? AND page_number=? AND corrected=1""",
+                        (hit["document_id"], hit["page_number"]),
+                    ).fetchone()
+                }
+                answer = definition_from_passages(
+                    question, hits, reviewed_positions=reviewed
+                )
+                if answer is None:
+                    if with_answer:
+                        try:
+                            answer = generate_answer(question, hits)
+                        except LocalAnswerUnavailable:
+                            answer = excerpt_from_matches(
+                                question, hits, model_unavailable=True
+                            )
+                        else:
+                            if not answer.claims:
+                                answer = excerpt_from_matches(
+                                    question, hits, rejected=answer.rejected
+                                )
+                    else:
+                        answer = excerpt_from_matches(question, hits)
             if with_answer:
-                answer = None
-                if hits:
-                    try:
-                        answer = generate_answer(question, hits)
-                    except LocalAnswerUnavailable:
-                        answer = excerpt_from_best_match(hits)
                 # Keep the generated answer for reload and Back navigation without resubmitting the form.
                 view = remember_page(
                     conn,
@@ -882,6 +918,7 @@ def create_app(database: Path = Path("lectures.db"), *, background_indexing=True
                 question,
                 hits,
                 no_confident_match=has_passages and not hits,
+                answer=answer,
                 filters=filters,
             )
 
@@ -920,12 +957,13 @@ def create_app(database: Path = Path("lectures.db"), *, background_indexing=True
         except OCRSetupError as exc:
             if ocr or handwritten:
                 raise HTTPException(400, str(exc)) from exc
-            unit, pages = "File", []
+            return "File", [], None, OCRReport(), {}
         except Exception as exc:  # noqa: BLE001 -- optional decoders use different errors
+            # A decoder can fail after recording scanned pages or timestamps.
             logging.getLogger(__name__).warning(
                 "Attachment stored without indexing (%s)", type(exc).__name__
             )
-            unit, pages = "File", []
+            return "File", [], None, OCRReport(), {}
         return (
             unit,
             pages,
@@ -935,18 +973,31 @@ def create_app(database: Path = Path("lectures.db"), *, background_indexing=True
         )
 
     # Persist ingestion details and queue the document’s searchable passages.
-    def record_import(conn, doc_id, pages, report, timestamps):
+    def record_import(conn, doc_id, pages, report, timestamps, *, backfill=False):
         conn.executemany(
             """INSERT INTO media_timestamps(document_id,position,seconds)
                 VALUES(?,?,?) ON CONFLICT(document_id,position) DO UPDATE SET seconds=excluded.seconds""",
             [(doc_id, position, seconds) for position, seconds in timestamps.items()],
         )
+        record_handwriting(conn, doc_id, pages, report, backfill=backfill)
+        corrected = {
+            row["page_number"]
+            for row in conn.execute(
+                "SELECT page_number FROM handwriting_pages WHERE document_id=? AND corrected=1",
+                (doc_id,),
+            )
+        }
         conn.execute(
             """INSERT INTO ingestion_info VALUES (?, ?, ?, ?)
                ON CONFLICT(document_id) DO UPDATE SET
                scanned=excluded.scanned, weak=excluded.weak, mode=excluded.mode
                WHERE excluded.mode <> 'off' OR ingestion_info.mode = 'off'""",
-            (doc_id, len(report.scanned), len(report.weak), report.mode),
+            (
+                doc_id,
+                len(report.scanned),
+                len(set(report.weak) - corrected),
+                report.mode,
+            ),
         )
         if any(text.strip() for _, text in pages):
             enqueue(conn, doc_id)
@@ -967,8 +1018,9 @@ def create_app(database: Path = Path("lectures.db"), *, background_indexing=True
                 pages,
                 backfill=True,
                 slide_titles=headings,
+                preserve_lines=report.mode == "handwriting",
             )
-            conn.execute(
+            inserted = conn.execute(
                 """INSERT INTO materials (document_id, title, unit, original)
                    VALUES (?, ?, ?, ?) ON CONFLICT(document_id) DO NOTHING""",
                 (doc_id, title or default_title, unit, data),
@@ -982,7 +1034,9 @@ def create_app(database: Path = Path("lectures.db"), *, background_indexing=True
                 conn.execute(
                     "UPDATE documents SET page_count=? WHERE id=?", (len(pages), doc_id)
                 )
-            record_import(conn, doc_id, pages, report, timestamps)
+            record_import(
+                conn, doc_id, pages, report, timestamps, backfill=not inserted.rowcount
+            )
 
     @app.get("/index-progress")
     def index_progress(request: Request, module: str = ""):
@@ -1161,8 +1215,37 @@ def create_app(database: Path = Path("lectures.db"), *, background_indexing=True
                         raise HTTPException(
                             409, "The lecture changed. Reload and try again."
                         )
-                    conn.execute("DELETE FROM chunks WHERE document_id=?", (doc_id,))
-                    insert_passages(conn, doc_id, pages, headings)
+                    if digest != source["file_hash"]:
+                        conn.execute(
+                            "DELETE FROM handwriting_pages WHERE document_id=?",
+                            (doc_id,),
+                        )
+                    else:
+                        conn.execute(
+                            "DELETE FROM handwriting_pages WHERE document_id=? AND corrected=0",
+                            (doc_id,),
+                        )
+                    # A new OCR run on the same original keeps prior manual corrections.
+                    corrected = {
+                        row["page_number"]
+                        for row in conn.execute(
+                            "SELECT page_number FROM handwriting_pages WHERE document_id=?",
+                            (doc_id,),
+                        )
+                    }
+                    conn.execute(
+                        """DELETE FROM chunks WHERE document_id=? AND page_number NOT IN (
+                               SELECT page_number FROM handwriting_pages WHERE document_id=?
+                           )""",
+                        (doc_id, doc_id),
+                    )
+                    insert_passages(
+                        conn,
+                        doc_id,
+                        [item for item in pages if item[0] not in corrected],
+                        headings,
+                        preserve_lines=report.mode == "handwriting",
+                    )
                     conn.execute(
                         "UPDATE materials SET original=?,unit=? WHERE document_id=?",
                         (data, unit, doc_id),
@@ -1184,6 +1267,142 @@ def create_app(database: Path = Path("lectures.db"), *, background_indexing=True
                     status=409,
                 )
         return redirect("/", module=source["code"])
+
+    def handwriting_source(conn, doc_id):
+        source = conn.execute(
+            """SELECT d.id, d.module_id, d.file_hash, d.page_count, m.original, m.title, m.unit,
+                      mod.code, i.mode, i.scanned, i.weak
+               FROM documents d JOIN materials m ON m.document_id=d.id
+               JOIN modules mod ON mod.id=d.module_id
+               JOIN ingestion_info i ON i.document_id=d.id
+               WHERE d.id=? AND (i.mode='handwriting' OR EXISTS(
+                   SELECT 1 FROM handwriting_pages h WHERE h.document_id=d.id AND h.corrected=1
+               ))""",
+            (doc_id,),
+        ).fetchone()
+        if source is None:
+            raise HTTPException(
+                404, "Handwriting review is unavailable for this lecture."
+            )
+        try:
+            pages = review_pages(conn, source)
+        except (pymupdf.FileDataError, ValueError, RuntimeError) as exc:
+            raise HTTPException(404, "The original pages are unavailable.") from exc
+        return source, pages
+
+    def review_editor(request, conn, user, source, pages, page_number, **values):
+        return page(
+            request,
+            conn=conn,
+            template="handwriting_review.html",
+            user=user,
+            source=source,
+            pages=pages,
+            page_number=page_number,
+            active={"id": source["module_id"]},
+            max_review_text=MAX_REVIEW_TEXT,
+            has_page_warnings=any(row and row["weak"] for row in pages.values()),
+            **values,
+        )
+
+    @app.get("/files/{doc_id}/handwriting")
+    def open_handwriting_review(
+        request: Request,
+        doc_id: int,
+        page_number: int | None = None,
+        saved: bool = False,
+    ):
+        user = current(request)
+        if not user:
+            return redirect("/login")
+        with closing(library(user)) as conn:
+            source, pages = handwriting_source(conn, doc_id)
+            if page_number is None:
+                warnings = [
+                    number for number, row in pages.items() if row and row["weak"]
+                ]
+                unreviewed = [
+                    number
+                    for number, row in pages.items()
+                    if row is None or not row["corrected"]
+                ]
+                page_number = next(iter(warnings or unreviewed or pages), None)
+            if page_number is None:
+                return review_editor(request, conn, user, source, pages, None)
+            if page_number not in pages:
+                raise HTTPException(
+                    404, "Handwriting review is unavailable for this page."
+                )
+            stored = pages[page_number]
+            text = review_text(conn, doc_id, page_number, stored)
+            return review_editor(
+                request,
+                conn,
+                user,
+                source,
+                pages,
+                page_number,
+                text=text,
+                revision_token=revision(source, stored, text),
+                saved=saved,
+            )
+
+    @app.post("/files/{doc_id}/handwriting")
+    def correct_handwriting(
+        request: Request,
+        doc_id: int,
+        page_number: int = Form(ge=1, le=2**63 - 1),
+        text: str = Form("", max_length=MAX_REVIEW_TEXT),
+        revision_token: str = Form(max_length=64),
+        csrf: str = Form(),
+    ):
+        user = current(request)
+        if not user:
+            return redirect("/login")
+        check(request, csrf)
+        text = text.replace("\r\n", "\n").replace("\r", "\n").strip()
+        with closing(library(user)) as conn:
+            try:
+                with conn:
+                    conn.execute("BEGIN IMMEDIATE")
+                    source, pages = handwriting_source(conn, doc_id)
+                    if page_number not in pages:
+                        raise HTTPException(
+                            404, "Handwriting review is unavailable for this page."
+                        )
+                    stored = pages[page_number]
+                    saved_text = review_text(conn, doc_id, page_number, stored)
+                    if revision_token != revision(source, stored, saved_text):
+                        return review_editor(
+                            request,
+                            conn,
+                            user,
+                            source,
+                            pages,
+                            page_number,
+                            text=text,
+                            revision_token=revision_token,
+                            status=409,
+                            message="This page changed. Reload the saved text before editing again.",
+                        )
+                    save_page_correction(conn, doc_id, page_number, stored, text)
+            except (OSError, RuntimeError, ValueError, sqlite3.OperationalError):
+                source, pages = handwriting_source(conn, doc_id)
+                return review_editor(
+                    request,
+                    conn,
+                    user,
+                    source,
+                    pages,
+                    page_number,
+                    text=text,
+                    revision_token=revision_token,
+                    status=503,
+                    message="The search index could not update. Your draft is below. Try saving again.",
+                )
+        return redirect(
+            f"/files/{doc_id}/handwriting", page_number=page_number, saved="true"
+        )
 
     def preview_match(conn, doc_id, position, match, question):
         if match is None:
@@ -1211,28 +1430,41 @@ def create_app(database: Path = Path("lectures.db"), *, background_indexing=True
             return redirect("/login")
         with closing(library(user)) as conn:
             row = conn.execute(
-                """SELECT m.original, i.mode FROM materials m
+                """SELECT m.original, m.unit, d.page_count, i.mode FROM materials m
+                JOIN documents d ON d.id=m.document_id
                 LEFT JOIN ingestion_info i ON i.document_id=m.document_id
-                WHERE m.document_id=? AND m.unit='Page'""",
+                WHERE m.document_id=? AND m.unit IN ('Page', 'Image')""",
                 (doc_id,),
             ).fetchone()
             words, passage = preview_match(conn, doc_id, page_number, match, q)
             ocr_text = ""
-            if text_only and row and row["mode"] in ("printed", "handwriting"):
-                chunks = conn.execute(
-                    """SELECT content FROM chunks WHERE document_id=? AND page_number=?
-                       ORDER BY chunk_index""",
+            if text_only and row:
+                stored = conn.execute(
+                    """SELECT text FROM handwriting_pages
+                       WHERE document_id=? AND page_number=? AND corrected=1""",
                     (doc_id, page_number),
-                )
-                ocr_text = "\n".join(chunk["content"] for chunk in chunks)
-        if row is None:
+                ).fetchone()
+                if stored is not None or row["mode"] in ("printed", "handwriting"):
+                    ocr_text = (
+                        stored["text"]
+                        if stored is not None
+                        else review_text(conn, doc_id, page_number, None)
+                    )
+        if row is None or not 1 <= page_number <= row["page_count"]:
             raise HTTPException(404, "PDF page unavailable.")
         headers = {"Cache-Control": "private, no-store"}
         try:
-            with pymupdf.open(stream=row["original"], filetype="pdf") as pdf:
-                if not pdf.is_pdf or not 1 <= page_number <= len(pdf):
-                    raise HTTPException(404, "PDF page unavailable.")
-                page = pdf[page_number - 1]
+            is_image = row["unit"] == "Image"
+            original = (
+                image_pdf(row["original"], page_number)
+                if is_image
+                else pymupdf.open(stream=row["original"], filetype="pdf")
+            )
+            with original as pdf:
+                number = 0 if is_image else page_number - 1
+                if not pdf.is_pdf or number >= len(pdf):
+                    raise HTTPException(404, "Source page unavailable.")
+                page = pdf[number]
                 if text_only:
                     embedded = page.get_text(sort=True).strip()
                     return JSONResponse(
@@ -1245,8 +1477,14 @@ def create_app(database: Path = Path("lectures.db"), *, background_indexing=True
                 if words or passage:
                     highlight_page(page, words, passage, ocr=row["mode"] == "printed")
                 png = page_image(page)
-        except (pymupdf.FileDataError, ValueError, RuntimeError) as exc:
-            raise HTTPException(404, "PDF page unavailable.") from exc
+        except (
+            OSError,
+            EOFError,
+            pymupdf.FileDataError,
+            ValueError,
+            RuntimeError,
+        ) as exc:
+            raise HTTPException(404, "Source page unavailable.") from exc
         return Response(
             png,
             media_type="image/png",

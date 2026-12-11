@@ -73,3 +73,24 @@ main:has(:focus-visible) .search-composer:not(:focus-within),
 
 /* Preserve spacing in user-entered lecture titles. */
 .lecture-title { white-space: pre-wrap; }
+
+.handwriting-review-grid {
+  display: grid;
+  gap: 1rem;
+}
+
+.handwriting-review-preview {
+  max-height: 66vh;
+  overflow: auto;
+}
+
+.handwriting-review-text {
+  resize: vertical;
+}
+
+@media (min-width: 64rem) {
+  .handwriting-review-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    align-items: start;
+  }
+}

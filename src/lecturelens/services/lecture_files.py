@@ -3,6 +3,7 @@
 import math
 import re
 import zipfile
+from contextlib import contextmanager
 from functools import lru_cache
 from html.parser import HTMLParser
 from io import BytesIO
@@ -41,6 +42,26 @@ def speech_model():
     return WhisperModel(
         "base", device="cpu", compute_type="int8", local_files_only=True
     )
+
+
+@contextmanager
+def image_pdf(data, page_number=None):
+    """Render uploaded image frames in OCR order, optionally opening just one."""
+    from PIL import Image, ImageOps, ImageSequence
+
+    with Image.open(BytesIO(data)) as image, pymupdf.open() as pdf:
+        if page_number is None:
+            frames = ImageSequence.Iterator(image)
+        else:
+            image.seek(page_number - 1)
+            frames = (image,)
+        for frame in frames:
+            out = BytesIO()
+            oriented = ImageOps.exif_transpose(frame)
+            oriented.convert("RGB").save(out, format="PNG")
+            page = pdf.new_page(width=oriented.width, height=oriented.height)
+            page.insert_image(page.rect, stream=out.getvalue())
+        yield pdf
 
 
 def extract_material(
@@ -154,16 +175,7 @@ def extract_material(
         with pymupdf.open(stream=data, filetype="epub") as book:
             return "Page", [(n, page.get_text()) for n, page in enumerate(book, 1)]
     if suffix in {".jpg", ".jpeg", ".png", ".bmp", ".tif", ".tiff", ".webp"}:
-        from PIL import Image, ImageOps, ImageSequence
-
-        # Wrap image frames as PDF pages so both OCR modes can share the PDF extractor.
-        with Image.open(stream) as image, pymupdf.open() as pdf:
-            for frame in ImageSequence.Iterator(image):
-                out = BytesIO()
-                oriented = ImageOps.exif_transpose(frame)
-                oriented.convert("RGB").save(out, format="PNG")
-                page = pdf.new_page(width=oriented.width, height=oriented.height)
-                page.insert_image(page.rect, stream=out.getvalue())
+        with image_pdf(data) as pdf:
             return "Image", extract_pdf_pages(
                 pdf.tobytes(),
                 ocr=True,

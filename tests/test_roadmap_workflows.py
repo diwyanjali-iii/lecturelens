@@ -152,7 +152,7 @@ def test_handwriting_ocr_separates_tilted_faint_lines(monkeypatch):
     with pymupdf.open() as pdf:
         page = pdf.new_page(width=image.width, height=image.height)
         page.insert_image(page.rect, stream=data.getvalue())
-        result = handwriting.recognize_page(page)
+        result = handwriting.recognize_with_trocr(page)
     assert result.text.splitlines() == ["Queue serves the oldest item first"] * 4
     assert result.needs_review is True
 
@@ -235,7 +235,7 @@ def test_verified_answer_renders_only_support_from_the_selected_scope(
     assert "Cited answer" in result.text
     assert "Unverified claims were omitted (2)." in result.text
     assert "Invented explanation" not in result.text
-    assert 'href="#hit-1"' in result.text
+    assert '<details class="answer-source">' in result.text
     assert 'aria-label="Module navigation"' in result.text
 
     post(client, "/logout")
@@ -295,8 +295,8 @@ def test_cited_answer_shows_best_matching_excerpt_when_ollama_is_unavailable(
         "</section>", 1
     )[0]
     assert "Local AI is unavailable." in cited_answer
-    assert "“A queue serves the oldest entry first.”" in cited_answer
-    assert 'href="#hit-1"' in cited_answer
+    assert "A queue serves the oldest entry first." in cited_answer
+    assert '<details class="answer-source">' in cited_answer
 
 
 def test_account_menu_and_private_profile(client):
@@ -623,3 +623,342 @@ def test_recording_links_seek_exact_and_legacy_timestamps(
     post(client, "/logout")
     signup(client, "other")
     assert client.get("/files/1/media").status_code == 404
+
+
+def review_revision(client, page_number=1):
+    editor = client.get(f"/files/1/handwriting?page_number={page_number}")
+    assert editor.status_code == 200
+    return re.search(r'name="revision_token" value="([^"]+)"', editor.text)[1]
+
+
+def test_handwriting_editor_indexes_only_the_corrected_pdf_page(
+    client, monkeypatch, tmp_path
+):
+    signup(client)
+    post(client, "/modules", code="DSA", name="Algorithms")
+    image = BytesIO()
+    Image.new("RGB", (20, 20), "white").save(image, format="PNG")
+    with pymupdf.open() as pdf:
+        for _ in range(3):
+            page = pdf.new_page()
+            page.insert_image(pymupdf.Rect(0, 0, 100, 100), stream=image.getvalue())
+        pdf.new_page().insert_text((30, 40), "Digitally authored page.")
+        data = pdf.tobytes()
+
+    monkeypatch.setattr(
+        handwriting,
+        "recognize_page",
+        lambda page: handwriting.HandwritingResult(
+            ["Oxidaton summary.\nSecond line.", "Neighbor passage.", "Other passage."][
+                page.number
+            ],
+            page.number == 0,
+        ),
+    )
+    result = upload(client, "handwritten.pdf", data, handwritten="true")
+    assert "Review handwriting" in result.text
+    editor = client.get("/files/1/handwriting").text
+    assert "OCR text for page 1" in editor
+    assert 'src="/files/1/pages/1"' in editor
+    assert "Oxidaton summary.\nSecond line." in editor
+    assert client.get("/files/1/handwriting?page_number=4").status_code == 404
+    assert client.get("/files/1/handwriting?page_number=5").status_code == 404
+    page_image = client.get("/files/1/pages/1").content
+    client.get("/search?module=DSA&question=summary")
+    source_hash = hashlib.sha256(data).hexdigest()
+    post(
+        client,
+        "/study/notes",
+        document_id=1,
+        position=1,
+        source_hash=source_hash,
+        note="Read again",
+        bookmarked="true",
+    )
+    (database,) = [
+        p
+        for p in (tmp_path / "library.accounts").glob("*.db")
+        if p.name != "accounts.db"
+    ]
+    with closing(get_connection(database)) as conn, conn:
+        conn.execute(
+            "DELETE FROM vec_chunks WHERE chunk_id IN (SELECT id FROM chunks WHERE page_number=3)"
+        )
+        siblings = (
+            "SELECT c.id, c.page_number, c.content, v.embedding FROM chunks c LEFT JOIN vec_chunks v"
+            " ON v.chunk_id=c.id WHERE c.page_number != 1 ORDER BY c.id"
+        )
+        unchanged = [tuple(row) for row in conn.execute(siblings)]
+
+    encoded = []
+
+    def encode(texts):
+        encoded.extend(texts)
+        return [[1.0] + [0.0] * 383 for _ in texts]
+
+    monkeypatch.setattr(search, "_encode", encode)
+    rev = review_revision(client)
+    new_text = "Oxidation corrected.\nKeep this line break."
+    result = post(
+        client, "/files/1/handwriting", page_number=1, text=new_text, revision_token=rev
+    )
+    assert result.status_code == 200
+    assert "Page 1 saved and ready to search." in result.text
+    assert new_text in result.text
+    assert encoded == ["handwritten\nOxidation corrected.\nKeep this line break."]
+    assert (
+        post(
+            client,
+            "/files/1/handwriting",
+            page_number=1,
+            text="Stale draft",
+            revision_token=rev,
+        ).status_code
+        == 409
+    )
+    with closing(get_connection(database)) as conn:
+        assert [tuple(row) for row in conn.execute(siblings)] == unchanged
+        assert (
+            conn.execute(
+                "SELECT count(*) FROM passage_fts WHERE passage_fts MATCH 'oxidation'"
+            ).fetchone()[0]
+            == 1
+        )
+        assert (
+            conn.execute(
+                "SELECT count(*) FROM passage_fts WHERE passage_fts MATCH 'oxidaton'"
+            ).fetchone()[0]
+            == 0
+        )
+
+    assert client.get("/files/1").content == data
+    assert client.get("/files/1/pages/1").content == page_image
+    assert client.get("/files/1/pages/1?text_only=true").json()["text"] == new_text
+    assert "Read again" in client.get("/study").text
+    assert 'data-citation-url="/files/1/pages/1"' in client.get("/study").text
+    assert "needs review" not in client.get("/?module=DSA").text
+    assert (
+        'data-citation-url="/files/1/pages/1"'
+        in client.get("/search?module=DSA&question=oxidation").text
+    )
+    post(client, "/files/1/replace", handwritten="true")
+    assert client.get("/files/1/pages/1?text_only=true").json()["text"] == new_text
+
+
+def test_handwriting_editor_handles_legacy_images_and_backup(
+    client, monkeypatch, tmp_path
+):
+    signup(client)
+    post(client, "/modules", code="DSA", name="Algorithms")
+    image = BytesIO()
+    first = Image.new("RGB", (32, 32), "white")
+    second = Image.new("RGB", (32, 32), "lightblue")
+    first.save(image, format="TIFF", save_all=True, append_images=[second])
+    original = image.getvalue()
+    monkeypatch.setattr(
+        handwriting,
+        "recognize_page",
+        lambda page: handwriting.HandwritingResult("Old image text.", True),
+    )
+    assert (
+        "Review handwriting"
+        in upload(client, "notebook.tiff", original, handwritten="true").text
+    )
+    (database,) = [
+        p
+        for p in (tmp_path / "library.accounts").glob("*.db")
+        if p.name != "accounts.db"
+    ]
+    with closing(get_connection(database)) as conn, conn:
+        conn.execute("DELETE FROM handwriting_pages")
+    rev = review_revision(client, 2)
+    assert client.get("/files/1/pages/2").headers["content-type"] == "image/png"
+    assert (
+        client.get("/files/1/pages/1").content != client.get("/files/1/pages/2").content
+    )
+
+    def unavailable(_texts):
+        raise RuntimeError("Model unavailable")
+
+    with monkeypatch.context() as context:
+        context.setattr(search, "_encode", unavailable)
+        failed = post(
+            client,
+            "/files/1/handwriting",
+            page_number=2,
+            text="Draft kept here.",
+            revision_token=rev,
+        )
+    assert failed.status_code == 503
+    assert "Draft kept here." in failed.text
+    assert (
+        client.get("/files/1/pages/2?text_only=true").json()["text"]
+        == "Old image text."
+    )
+    fixed = "Corrected image.\nKeeps formatting."
+    result = post(
+        client, "/files/1/handwriting", page_number=2, text=fixed, revision_token=rev
+    )
+    assert "Page 2 saved and ready to search." in result.text
+    backup = client.get("/settings/backup").content
+    post(client, "/logout")
+    signup(client, "other student")
+    assert client.get("/files/1/handwriting").status_code == 404
+    assert client.get("/files/1/pages/2").status_code == 404
+
+    restored = client.post(
+        "/settings/restore",
+        data={"csrf": client.cookies["ll_csrf"]},
+        files={"backup": ("lecture-backup.zip", backup)},
+    )
+    assert restored.status_code == 200
+    assert client.get("/files/1").content == original
+    assert fixed in client.get("/files/1/handwriting?page_number=2").text
+    assert client.get("/files/1/pages/2?text_only=true").json()["text"] == fixed
+
+
+def test_handwriting_batch_keeps_uploading_after_a_page_decoder_fails(
+    client, monkeypatch
+):
+    signup(client)
+    post(client, "/modules", code="DSA", name="Algorithms")
+
+    def photo(color):
+        buffer = BytesIO()
+        Image.new("RGB", (30, 30), color).save(buffer, format="PNG")
+        return buffer.getvalue()
+
+    photos = [photo(color) for color in ("white", "lightblue", "lightyellow")]
+    outcomes = iter(("First handwritten notes.", None, "Last handwritten notes."))
+
+    def recognize(_page):
+        text = next(outcomes)
+        if text is None:
+            # The PDF importer has already marked this page as scanned.
+            raise NotImplementedError("OCR model cannot read this page")
+        return handwriting.HandwritingResult(text, False)
+
+    monkeypatch.setattr(handwriting, "recognize_page", recognize)
+    result = client.post(
+        "/import",
+        data={
+            "csrf": client.cookies["ll_csrf"],
+            "module": "DSA",
+            "handwritten": "true",
+        },
+        files=[
+            ("material", (f"Notes {number}.png", photo, "image/png"))
+            for number, photo in enumerate(photos, 1)
+        ],
+    )
+
+    assert result.status_code == 200
+    assert "Attachment only" in result.text
+    assert "Review handwriting for Notes 2" not in result.text
+    for number, original in enumerate(photos, 1):
+        assert client.get(f"/files/{number}").content == original
+    assert client.get("/files/2/handwriting").status_code == 404
+    for number, expected in (
+        (1, "First handwritten notes."),
+        (3, "Last handwritten notes."),
+    ):
+        assert client.get(f"/files/{number}/handwriting").status_code == 200
+        assert (
+            client.get(f"/files/{number}/pages/1?text_only=true").json()["text"]
+            == expected
+        )
+
+
+def test_definition_cites_the_exact_ocr_lines_from_the_right_source(
+    client, monkeypatch
+):
+    from lecturelens.services.answers import definition_from_passages
+
+    question = "What is physical topology?"
+    notes = [
+        {"content": "Network topology includes several ways of connecting computers."},
+        {
+            "content": "- Physical topology → Physical arrangement of\ndevices & cables\n"
+            "- Logical topology → How data flows between devices."
+        },
+    ]
+    answer = definition_from_passages(question, notes)
+    assert answer.claims == (
+        (2, "Physical topology → Physical arrangement of devices & cables"),
+    )
+    assert definition_from_passages(question, notes[:1]) is None
+    duplicate = {
+        "content": "Physical topology → Physical arrangement of devices ki cables"
+    }
+    answer = definition_from_passages(
+        question, [duplicate, notes[1]], reviewed_positions={2}
+    )
+    assert answer.claims[0][0] == 2
+
+    signup(client)
+    post(client, "/modules", code="DSA", name="Algorithms")
+    upload(
+        client,
+        "topology.txt",
+        b"Physical topology is the physical arrangement of devices and cables. Logical topology describes how data flows.",
+    )
+
+    def unavailable(*args):
+        pytest.fail("An explicit definition should not require the local model")
+
+    monkeypatch.setattr(web, "generate_answer", unavailable)
+    response = post(client, "/answer", module="DSA", question=question)
+    assert response.status_code == 200
+    answer = response.text.split('aria-label="Cited answer">', 1)[1].split(
+        "</section>", 1
+    )[0]
+    assert (
+        "Physical topology is the physical arrangement of devices and cables." in answer
+    )
+    assert "Logical topology" not in answer
+
+
+def test_search_shows_only_the_answer_and_its_citation(client):
+    signup(client)
+    post(client, "/modules", code="DSA", name="Algorithms")
+    upload(
+        client,
+        "topology.txt",
+        b"Physical topology is the physical arrangement of devices and cables. "
+        b"Logical topology describes how data flows. This extra material is only a source passage.",
+    )
+
+    response = client.get("/search?module=DSA&question=what+is+physical+topology")
+    assert response.status_code == 200
+    answer = response.text.split('aria-label="Cited answer">', 1)[1].split(
+        "</section>", 1
+    )[0]
+    assert (
+        "Physical topology is the physical arrangement of devices and cables." in answer
+    )
+    assert "Logical topology" not in answer
+    assert '<details class="answer-source">' in answer
+    assert '<details id="matching-passages">' not in response.text
+    assert "This extra material is only a source passage." not in response.text
+
+    upload(
+        client,
+        "hardware.txt",
+        b"A router has a battery compartment. A network switch connects neighboring devices.",
+    )
+    upload(
+        client,
+        "interfaces.txt",
+        b"Router interfaces forward packets between networks. Other lecture content.",
+    )
+    matching = client.get(
+        "/search", params={"module": "DSA", "question": "router interface"}
+    )
+    assert "Router interfaces forward packets between networks." in matching.text
+    assert "A router has a battery compartment." not in matching.text
+    assert "Other lecture content." not in matching.text
+    unrelated = client.get(
+        "/search", params={"module": "DSA", "question": "planetary topology"}
+    )
+    assert "No direct answer found in your notes." in unrelated.text
+    assert "physical arrangement of devices and cables" not in unrelated.text

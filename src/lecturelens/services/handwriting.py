@@ -12,11 +12,14 @@ from scipy import ndimage
 from scipy.signal import find_peaks
 
 from lecturelens.services.handwriting_layout import ordered_regions
+from lecturelens.services.model_loading import MODEL_LOAD_LOCK
+from lecturelens.services.vision_ocr import recognize_lines
 
 MODEL = "microsoft/trocr-base-handwritten"
 MAX_PAGE_EDGE = 1600
 MAX_LINES = 80
 LINE_BATCH_SIZE = 8
+MIN_INDEX_CONFIDENCE = 0.57
 
 logger = logging.getLogger(__name__)
 _metal_failed = False
@@ -31,13 +34,14 @@ class HandwritingResult:
 # Reuse the local TrOCR model across OCR requests in the same process.
 @lru_cache(maxsize=1)
 def handwriting_model(device="cpu"):
-    from transformers import TrOCRProcessor, VisionEncoderDecoderModel
+    with MODEL_LOAD_LOCK:
+        from transformers import TrOCRProcessor, VisionEncoderDecoderModel
 
-    processor = TrOCRProcessor.from_pretrained(MODEL, local_files_only=True)
-    model = VisionEncoderDecoderModel.from_pretrained(
-        MODEL, local_files_only=True, use_safetensors=True
-    )
-    return processor, model.eval().to(device)
+        processor = TrOCRProcessor.from_pretrained(MODEL, local_files_only=True)
+        model = VisionEncoderDecoderModel.from_pretrained(
+            MODEL, local_files_only=True, use_safetensors=True
+        )
+        return processor, model.eval().to(device)
 
 
 def ink_strength(image):
@@ -389,11 +393,67 @@ def read_lines_on_device(lines, device):
     return readings
 
 
-def recognize_page(page):
+def weak_recognition(results, indexed_count) -> bool:
+    confidences = [score for line, score in results if line]
+    return (
+        not confidences
+        or median(confidences) < 0.84
+        or sum(score < 0.70 for score in confidences) > len(confidences) / 4
+        or indexed_count < len(results) * 0.80
+    )
+
+
+def page_needs_review(lines, results, indexed, uncertain) -> bool:
+    if uncertain:
+        return True
+    indexed_count = sum(indexed)
+    if not weak_recognition(results, indexed_count):
+        return False
+    if indexed_count < 4:
+        return True
+
+    # Borders and specks can produce wide, nearly empty crops. Measure the
+    # dark pixels on each crop before counting a rejected crop as a lost line.
+    ink = [int(np.count_nonzero(np.asarray(crop)[:, :, 0] < 170)) for crop in lines]
+    recorded_ink = [
+        weight for weight, retained in zip(ink, indexed, strict=True) if retained
+    ]
+    typical_ink = median(recorded_ink)
+    if not typical_ink or sum(recorded_ink) < sum(ink) * 0.80:
+        return True
+
+    sparse_ink = typical_ink / 3
+    meaningful_results = [
+        result
+        for result, weight, retained in zip(results, ink, indexed, strict=True)
+        if retained or weight > sparse_ink
+    ]
+    return weak_recognition(meaningful_results, indexed_count)
+
+
+def page_ink(page):
     scale = min(130 / 72, MAX_PAGE_EDGE / max(page.rect.width, page.rect.height))
     pixmap = page.get_pixmap(dpi=max(1, int(scale * 72)))
     image = Image.frombytes("RGB", (pixmap.width, pixmap.height), pixmap.samples)
-    strength = ink_strength(image)
+    return ink_strength(image)
+
+
+def recognize_page(page):
+    readings = recognize_lines(page)
+    accepted = [line for line, score in readings if line and score >= 0.50]
+    if accepted:
+        text = "\n".join(accepted)
+        # Native confidence is only one signal. Sparse results stay marked for review.
+        weak = len(accepted) < len(readings) * 0.80 or len(text.split()) < 8
+        if not weak:
+            crops, uncertain = line_images(page_ink(page))
+            weak = uncertain or len(accepted) < len(crops) * 0.70
+        return HandwritingResult(text, weak)
+    return recognize_with_trocr(page)
+
+
+def recognize_with_trocr(page):
+    strength = page_ink(page)
     angle, sideways = deskew_angle(strength)
     if angle and not sideways:
         # Handwriting inside a straight printed grid can slant independently.
@@ -428,15 +488,11 @@ def recognize_page(page):
             lines, uncertain, sample = flipped, flipped_uncertain, flipped_sample
         results = sample
     results += read_lines(lines[len(results) :]) if len(results) < len(lines) else []
-    # Keep stronger lines for indexing and flag uncertain pages for review.
-    indexed_lines = [line for line, score in results if line and score >= 0.57]
-    text = "\n".join(indexed_lines)
-    confidences = [score for line, score in results if line]
-    warning = (
-        uncertain
-        or not confidences
-        or median(confidences) < 0.84
-        or sum(score < 0.70 for score in confidences) > len(confidences) / 4
-        or len(indexed_lines) < len(lines) * 0.80
+    # Keep stronger lines for indexing. Review warnings use the same decoded lines.
+    indexed = [bool(line) and score >= MIN_INDEX_CONFIDENCE for line, score in results]
+    text = "\n".join(
+        line for (line, _), kept in zip(results, indexed, strict=True) if kept
     )
-    return HandwritingResult(text, bool(warning))
+    return HandwritingResult(
+        text, page_needs_review(lines, results, indexed, uncertain)
+    )

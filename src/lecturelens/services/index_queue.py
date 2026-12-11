@@ -26,6 +26,17 @@ def init_ingestion(conn):
         )
     """)
 
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS handwriting_pages (
+            document_id INTEGER NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
+            page_number INTEGER NOT NULL,
+            text TEXT NOT NULL,
+            weak INTEGER NOT NULL,
+            corrected INTEGER NOT NULL DEFAULT 0,
+            PRIMARY KEY (document_id, page_number)
+        )
+    """)
+
 
 def enqueue(conn, document_id):
     conn.execute(

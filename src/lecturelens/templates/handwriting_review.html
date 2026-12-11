@@ -1,0 +1,62 @@
+{% extends "base.html" %}
+{% from "ui.html" import primary, secondary %}
+{% block title %}Review handwriting{% endblock %}
+{% block content %}
+<main id="main-content" tabindex="-1" class="mx-auto w-full min-w-0 max-w-6xl space-y-5 px-4 py-6 sm:px-8">
+  <header class="space-y-2">
+    <a href="/?{{ {'module': source.code}|urlencode }}" class="text-sm font-medium text-indigo-700 underline dark:text-indigo-300">Back to module</a>
+    <h1 class="text-3xl font-semibold tracking-tight">Review handwriting</h1>
+    <p class="break-words text-sm text-slate-600 dark:text-zinc-300">{{ source.title }}</p>
+    {% if saved %}<p role="status" class="text-sm font-medium text-indigo-700 dark:text-indigo-300">Page {{ page_number }} saved and ready to search.</p>{% endif %}
+  </header>
+  {% if pages %}
+    <form class="flex flex-wrap items-end gap-2" method="get" action="/files/{{ source.id }}/handwriting">
+      <label for="review-page" class="text-sm font-medium">
+        Source page
+        <select id="review-page" name="page_number"
+                class="mt-1 block max-w-full rounded-lg border border-slate-300 bg-white px-3 py-2 dark:border-zinc-700 dark:bg-zinc-900">
+          {% for number, item in pages.items() %}
+            <option value="{{ number }}"{% if number == page_number %} selected{% endif %}>
+              Page {{ number }}{% if item and item.corrected %} · Reviewed{% elif item and item.weak %} · Needs review{% endif %}
+            </option>
+          {% endfor %}
+        </select>
+      </label>
+      <button class="{{ secondary }}">Open page</button>
+    </form>
+    {% if source.mode == 'handwriting' and source.weak and not has_page_warnings %}
+      <p class="text-sm text-slate-600 dark:text-zinc-300">This earlier import recorded warnings for the lecture. Select a page to check its text.</p>
+    {% endif %}
+    {% if message %}
+      <p class="rounded-lg border border-rose-200 bg-rose-50 p-3 text-sm text-rose-900 dark:border-rose-900 dark:bg-rose-950 dark:text-rose-200"
+         role="alert" tabindex="-1" autofocus>{{ message }}</p>
+      {% if status == 409 %}
+        <a href="/files/{{ source.id }}/handwriting?page_number={{ page_number }}" class="text-sm font-medium text-indigo-700 underline dark:text-indigo-300">Reload saved text</a>
+      {% endif %}
+    {% endif %}
+    <div class="handwriting-review-grid">
+      <figure class="min-w-0 rounded-xl border border-slate-200 bg-white p-3 dark:border-zinc-800 dark:bg-zinc-900">
+        <figcaption class="mb-2 text-sm font-semibold">Original page {{ page_number }}</figcaption>
+        <div class="handwriting-review-preview" role="region" aria-label="Original page preview" tabindex="0">
+          <img src="/files/{{ source.id }}/pages/{{ page_number }}" class="h-auto w-full"
+               alt="Original page {{ page_number }} of {{ source.title }}">
+        </div>
+        <a href="/files/{{ source.id }}" class="mt-2 inline-block text-sm text-indigo-700 underline dark:text-indigo-300">Download original</a>
+      </figure>
+      <form method="post" action="/files/{{ source.id }}/handwriting" class="min-w-0 space-y-3">
+        <input type="hidden" name="csrf" value="{{ csrf }}">
+        <input type="hidden" name="page_number" value="{{ page_number }}">
+        <input type="hidden" name="revision_token" value="{{ revision_token }}">
+        <label for="review-text" class="block text-sm font-semibold">OCR text for page {{ page_number }}</label>
+        <textarea id="review-text" name="text" maxlength="{{ max_review_text }}" rows="20"
+                  aria-describedby="review-help" spellcheck="false"
+                  class="handwriting-review-text w-full rounded-xl border border-slate-300 bg-white p-3 text-base leading-7 dark:border-zinc-700 dark:bg-zinc-900">{{ '\n' ~ text }}</textarea>
+        <p id="review-help" class="text-sm text-slate-600 dark:text-zinc-300">Saving updates searchable text for this page. Leave it empty to remove this page’s text from search.</p>
+        <button class="{{ primary }}">Save corrections</button>
+      </form>
+    </div>
+  {% else %}
+    <p class="text-sm text-slate-600 dark:text-zinc-300">This lecture has no handwritten pages to review.</p>
+  {% endif %}
+</main>
+{% endblock %}

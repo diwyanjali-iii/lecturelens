@@ -2,7 +2,8 @@
 
 import numpy as np
 import pymupdf
-from PIL import Image
+import pytest
+from PIL import Image, ImageDraw
 
 from lecturelens.services import handwriting
 from lecturelens.services.handwriting_layout import ordered_regions
@@ -102,7 +103,7 @@ def test_sideways_ocr_reuses_the_winning_decoded_lines(monkeypatch):
     monkeypatch.setattr(handwriting, "read_lines", recognize)
     with pymupdf.open() as pdf:
         page = pdf.new_page(width=80, height=60)
-        result = handwriting.recognize_page(page)
+        result = handwriting.recognize_with_trocr(page)
 
     # Confirm the chosen orientation’s first four lines are kept without decoding them again.
     assert batches == [[20, 21, 22, 23], [40, 41, 42, 43], [44, 45]]
@@ -176,10 +177,43 @@ def test_flags_lost_text_when_too_many_lines_are_discarded(monkeypatch):
         lambda crops: [("Recognized text", 0.98)] * 7 + [("Unreliable text", 0.55)] * 2,
     )
     with pymupdf.open() as pdf:
-        result = handwriting.recognize_page(pdf.new_page(width=80, height=60))
+        result = handwriting.recognize_with_trocr(pdf.new_page(width=80, height=60))
 
     assert len(result.text.splitlines()) == 7
     assert result.needs_review
+
+
+@pytest.mark.parametrize(
+    ("small_crops", "rejected_count", "uncertain", "needs_review"),
+    [
+        (True, 2, False, False),
+        (False, 2, False, True),
+        (True, 2, True, True),
+        (True, 24, False, True),
+    ],
+)
+def test_review_discounts_sparse_rejected_crops_only_on_simple_pages(
+    monkeypatch, small_crops, rejected_count, uncertain, needs_review
+):
+    full = Image.new("RGB", (160, 24), "white")
+    ImageDraw.Draw(full).rectangle((4, 4, 140, 19), fill="black")
+    sparse = Image.new("RGB", full.size, "white")
+    ImageDraw.Draw(sparse).rectangle((4, 4, 25, 9), fill="black")
+    crops = [full] * 5 + [sparse if small_crops else full] * rejected_count
+    monkeypatch.setattr(handwriting, "deskew_angle", lambda strength: (0, False))
+    monkeypatch.setattr(handwriting, "line_images", lambda strength: (crops, uncertain))
+    monkeypatch.setattr(
+        handwriting,
+        "read_lines",
+        lambda lines: (
+            [("Recognized text", 0.92)] * 5 + [("Unreadable", 0.35)] * rejected_count
+        ),
+    )
+    with pymupdf.open() as pdf:
+        result = handwriting.recognize_with_trocr(pdf.new_page(width=80, height=60))
+
+    assert result.needs_review is needs_review
+    assert result.text.splitlines() == ["Recognized text"] * 5
 
 
 def test_uses_short_divider_detected_inside_an_irregular_table_row():
@@ -362,3 +396,78 @@ def test_retries_metal_failure_on_cpu_and_keeps_later_pages_on_cpu(monkeypatch):
             ("recognized line", 0.95)
         ]
     assert attempted == ["mps", "cpu", "cpu"]
+
+
+def test_handwriting_prefers_native_results_and_falls_back_when_empty(monkeypatch):
+    page = object()
+    monkeypatch.setattr(handwriting, "page_ink", lambda page: None)
+    monkeypatch.setattr(handwriting, "line_images", lambda ink: ([object()], False))
+    monkeypatch.setattr(
+        handwriting,
+        "recognize_lines",
+        lambda page: [
+            ("Native result with an intact printed or handwritten line.", 0.96)
+        ],
+    )
+    monkeypatch.setattr(
+        handwriting,
+        "recognize_with_trocr",
+        lambda page: handwriting.HandwritingResult("Fallback text", True),
+    )
+    assert handwriting.recognize_page(page) == handwriting.HandwritingResult(
+        "Native result with an intact printed or handwritten line.", False
+    )
+    monkeypatch.setattr(handwriting, "recognize_lines", lambda page: [])
+    assert handwriting.recognize_page(page).text == "Fallback text"
+
+
+def test_vision_cleanup_preserves_short_diagram_labels_and_body_text():
+    from lecturelens.services.vision_ocr import _lecture_lines
+
+    def line(text, x, y):
+        return {"text": text, "confidence": 0.93, "x": x, "y": y}
+
+    result = _lecture_lines(
+        [
+            line("Questien No", 0.20, 0.09),
+            line("Exam No", 0.43, 0.08),
+            line("686911 616031", 0.52, 0.105),
+            line("Task 01", 0.18, 0.15),
+            line("PC 20", 0.33, 0.52),
+            line("A", 0.45, 0.53),
+            line("Core Switch", 0.61, 0.54),
+            line("Page no longer fits on screen", 0.31, 0.81),
+            line("Relevant footnote", 0.32, 0.95),
+            line("Scanned with", 0.90, 0.95),
+            line("CS CamScanner", 0.91, 0.975),
+        ]
+    )
+    assert [line for line, score in result] == [
+        "Task 01",
+        "PC 20",
+        "A",
+        "Core Switch",
+        "Page no longer fits on screen",
+        "Relevant footnote",
+    ]
+
+
+def test_vision_preprocessing_suppresses_pale_ink_only_on_strong_scans():
+    from io import BytesIO
+
+    from PIL import ImageDraw
+
+    from lecturelens.services.vision_ocr import _foreground_scan
+
+    for darkness in (75, 150):
+        scan = Image.new("RGB", (100, 100), "white")
+        draw = ImageDraw.Draw(scan)
+        draw.rectangle((20, 20, 35, 30), fill=(darkness,) * 3)
+        draw.rectangle((20, 40, 35, 50), fill=(195,) * 3)
+        buffer = BytesIO()
+        scan.save(buffer, format="PNG")
+        pixmap = pymupdf.Pixmap(buffer.getvalue())
+        with Image.open(BytesIO(_foreground_scan(pixmap))) as result:
+            mono = result.convert("L")
+            assert mono.getpixel((25, 45)) == (255 if darkness == 75 else 195)
+            assert mono.getpixel((25, 25)) < 155
