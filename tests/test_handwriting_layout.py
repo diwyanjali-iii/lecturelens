@@ -9,6 +9,7 @@ from lecturelens.services import handwriting
 from lecturelens.services.handwriting_layout import (
     Region,
     ordered_regions,
+    unruled_table_layout,
     unruled_table_order,
 )
 
@@ -56,6 +57,8 @@ def test_unruled_cells_keep_their_rows_and_surrounding_text():
         Region(314, 338, 30, 620),
     ]
     assert unruled_table_order(boxes) == [0, 1, 4, 2, 5, 3, 6, 7]
+    row_order = [boxes[index] for index in (0, 1, 4, 2, 5, 3, 6, 7)]
+    assert unruled_table_layout(row_order) == (list(range(len(boxes))), True)
     missing_cell = [
         *boxes[:3],
         Region(257, 278, 54, 250),
@@ -72,6 +75,7 @@ def test_unruled_cells_keep_their_rows_and_surrounding_text():
         + boxes[-1:]
     )
     assert unruled_table_order(prose) == list(range(len(prose)))
+    assert not unruled_table_layout(prose)[1]
 
 
 def test_vision_orders_unruled_observations_without_changing_their_confidence():
@@ -96,7 +100,8 @@ def test_vision_orders_unruled_observations_without_changing_their_confidence():
         }
         for text, x, y, confidence in lines
     ]
-    assert _lecture_lines(observations, (950, 950)) == [
+    recognized = _lecture_lines(observations, (950, 950))
+    assert [(line.text, line.confidence) for line in recognized] == [
         (lines[i][0], lines[i][3]) for i in (0, 3, 1, 4, 2, 5)
     ]
 
@@ -462,13 +467,20 @@ def test_retries_metal_failure_on_cpu_and_keeps_later_pages_on_cpu(monkeypatch):
 
 def test_handwriting_prefers_native_results_and_falls_back_when_empty(monkeypatch):
     page = object()
-    monkeypatch.setattr(handwriting, "page_ink", lambda page: None)
-    monkeypatch.setattr(handwriting, "line_images", lambda ink: ([object()], False))
+    monkeypatch.setattr(handwriting, "page_ink", lambda page: np.zeros((100, 100)))
+    layout = handwriting.LineLayout(
+        [Image.new("RGB", (40, 10))], [Region(10, 20, 10, 50)], False
+    )
+    monkeypatch.setattr(handwriting, "_line_layout", lambda ink: layout)
     monkeypatch.setattr(
         handwriting,
         "recognize_lines",
         lambda page: [
-            ("Native result with an intact printed or handwritten line.", 0.96)
+            handwriting.VisionLine(
+                "Native result with an intact printed or handwritten line.",
+                0.96,
+                (0.10, 0.20, 0.10, 0.50),
+            )
         ],
     )
     monkeypatch.setattr(
@@ -483,11 +495,51 @@ def test_handwriting_prefers_native_results_and_falls_back_when_empty(monkeypatc
     assert handwriting.recognize_page(page).text == "Fallback text"
 
 
+def test_vision_review_checks_cell_coverage_even_when_line_counts_agree():
+    shape = (100, 100)
+    layout = handwriting.LineLayout(
+        [Image.new("RGB", (20, 10)) for _ in range(4)] + [Image.new("RGB", (2, 2))],
+        [
+            Region(10, 20, 10, 30),
+            Region(10, 20, 50, 70),
+            Region(30, 40, 10, 30),
+            Region(30, 40, 50, 70),
+            Region(45, 47, 45, 47),
+        ],
+        True,
+        unruled_table=True,
+    )
+    readings = [
+        handwriting.VisionLine(
+            "Recognized text", 1.0, (top, top + 0.1, left, left + 0.2)
+        )
+        for top in (0.1, 0.3)
+        for left in (0.1, 0.5)
+    ]
+    assert not handwriting._vision_layout_needs_review(layout, readings, shape)
+
+    # A duplicate observation preserves the count while leaving a cell unread.
+    duplicate = [*readings[:3], readings[2]]
+    assert handwriting._vision_layout_needs_review(layout, duplicate, shape)
+
+    weak_readings = [
+        handwriting.VisionLine(line.text, 0.5, line.bounds) for line in readings
+    ]
+    assert handwriting._vision_layout_needs_review(layout, weak_readings, shape)
+
+
 def test_vision_cleanup_preserves_short_diagram_labels_and_body_text():
     from lecturelens.services.vision_ocr import _lecture_lines
 
     def line(text, x, y):
-        return {"text": text, "confidence": 0.93, "x": x, "y": y}
+        return {
+            "text": text,
+            "confidence": 0.93,
+            "x": x,
+            "y": y,
+            "width": 0.09,
+            "height": 0.028,
+        }
 
     result = _lecture_lines(
         [
@@ -502,9 +554,10 @@ def test_vision_cleanup_preserves_short_diagram_labels_and_body_text():
             line("Relevant footnote", 0.32, 0.95),
             line("Scanned with", 0.90, 0.95),
             line("CS CamScanner", 0.91, 0.975),
-        ]
+        ],
+        (800, 800),
     )
-    assert [line for line, score in result] == [
+    assert [line.text for line in result] == [
         "Task 01",
         "PC 20",
         "A",

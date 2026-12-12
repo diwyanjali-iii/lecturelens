@@ -14,10 +14,10 @@ from scipy.signal import find_peaks
 from lecturelens.services.handwriting_layout import (
     Region,
     ordered_regions,
-    unruled_table_order,
+    unruled_table_layout,
 )
 from lecturelens.services.model_loading import MODEL_LOAD_LOCK
-from lecturelens.services.vision_ocr import recognize_lines
+from lecturelens.services.vision_ocr import VisionLine, recognize_lines
 
 MODEL = "microsoft/trocr-base-handwritten"
 MAX_PAGE_EDGE = 1600
@@ -33,6 +33,15 @@ _metal_failed = False
 class HandwritingResult:
     text: str
     needs_review: bool
+
+
+@dataclass(frozen=True)
+class LineLayout:
+    crops: list[Image.Image]
+    bounds: list[Region]
+    uncertain: bool
+    truncated: bool = False
+    unruled_table: bool = False
 
 
 # Reuse the local TrOCR model across OCR requests in the same process.
@@ -194,10 +203,10 @@ def join_cell_peaks(peaks, components, centers, stroke):
     return np.array([midpoint]), {midpoint}
 
 
-def line_images(strength):
+def _line_layout(strength):
     height, width = strength.shape
     if min(height, width) < 16:
-        return [], True
+        return LineLayout([], [], True)
     lo, hi = np.percentile(strength, (85, 99))
     threshold = max(8, min(24, (lo + hi) * 0.32))
     mask = strength >= threshold
@@ -218,7 +227,7 @@ def line_images(strength):
         and sizes[index] >= 7
     ]
     if not boxes:
-        return [], True
+        return LineLayout([], [], True)
     keep = np.zeros(count + 1, dtype=bool)
     keep[[index for index, _, _ in boxes]] = True
     body = keep[labels]
@@ -229,6 +238,7 @@ def line_images(strength):
     )
     lines = []
     line_boxes = []
+    crop_boxes = []
     # Keep ruled cells and diagram labels in the order already established above.
     check_unruled = complex_layout and not vertical.any()
     # White margins can dominate the whole-page percentile on a short note.
@@ -243,6 +253,21 @@ def line_images(strength):
     y_centers = np.array([(y.start + y.stop) / 2 for _, y, _ in boxes])
     integer_centers = y_centers.astype(int)
     widths = np.array([x.stop - x.start for _, _, x in boxes])
+
+    def finish(*, truncated=False):
+        order, unruled_table = (
+            unruled_table_layout(line_boxes)
+            if check_unruled
+            else (range(len(lines)), False)
+        )
+        return LineLayout(
+            [lines[i] for i in order],
+            [crop_boxes[i] for i in order],
+            uncertain or truncated,
+            truncated,
+            unruled_table,
+        )
+
     for region in regions:
         inside = np.flatnonzero(
             (x_centers >= region.left)
@@ -321,17 +346,18 @@ def line_images(strength):
                         ndimage.binary_dilation(selected, iterations=2), crop, 255
                     )
                 if len(lines) == MAX_LINES:
-                    if check_unruled:
-                        lines = [
-                            lines[index] for index in unruled_table_order(line_boxes)
-                        ]
-                    return lines, True
+                    return finish(truncated=True)
                 lines.append(Image.fromarray(crop.astype(np.uint8)).convert("RGB"))
+                y, x = bounds
+                crop_boxes.append(Region(y.start, y.stop, x.start, x.stop))
                 if check_unruled:
                     line_boxes.append(Region(top, bottom, edge, far_edge))
-    if check_unruled:
-        lines = [lines[index] for index in unruled_table_order(line_boxes)]
-    return lines, uncertain
+    return finish()
+
+
+def line_images(strength):
+    layout = _line_layout(strength)
+    return layout.crops, layout.uncertain
 
 
 def handwriting_device():
@@ -453,16 +479,85 @@ def page_ink(page):
     return ink_strength(image)
 
 
+def _vision_ink_coverage(
+    layout: LineLayout, accepted: list[VisionLine], shape: tuple[int, int]
+):
+    """Measure how much of each detected line or cell has a Vision reading."""
+    height, width = shape
+    covered = np.zeros(shape, dtype=np.uint8)
+    for line in accepted:
+        top, bottom, left, right = line.bounds
+        padding = round((bottom - top) * height * 0.20)
+        area = covered[
+            max(0, round(top * height) - padding) : min(
+                height, round(bottom * height) + padding
+            ),
+            max(0, round(left * width) - padding) : min(
+                width, round(right * width) + padding
+            ),
+        ]
+        np.maximum(area, 2 if line.confidence >= 0.90 else 1, out=area)
+
+    for crop, bounds in zip(layout.crops, layout.bounds, strict=True):
+        dark = np.asarray(crop)[:, :, 0] < 170
+        possible = int(np.count_nonzero(dark))
+        confidence = bounds.crop(covered)[dark]
+        yield (
+            possible,
+            int(np.count_nonzero(confidence)),
+            int(np.count_nonzero(confidence == 2)),
+        )
+
+
+def _vision_layout_needs_review(
+    layout: LineLayout, accepted: list[VisionLine], shape: tuple[int, int]
+) -> bool:
+    if layout.truncated or not layout.crops:
+        return True
+
+    layout_warning = layout.uncertain or len(accepted) < len(layout.crops) * 0.70
+    if layout_warning and not layout.unruled_table:
+        return True
+
+    ink = list(_vision_ink_coverage(layout, accepted, shape))
+    total_ink = sum(weight for weight, _, _ in ink)
+    recognized_ink = sum(weight for _, weight, _ in ink)
+    if not total_ink or recognized_ink < total_ink * 0.90:
+        return True
+
+    # A missing cell can be small relative to the page but substantial beside
+    # the other cells. Compare it to the ink in typical recognized regions.
+    reference_ink = [
+        weight for weight, covered, _ in ink if covered and covered >= weight * 0.55
+    ]
+    if not reference_ink:
+        return True
+    meaningful_ink = median(reference_ink) / 2
+    if any(
+        weight >= meaningful_ink and covered < weight * 0.45
+        for weight, covered, _ in ink
+    ):
+        return True
+
+    # Several crops can describe the same Vision observation. Only downgrade
+    # an ambiguous layout when strong readings account for nearly all its ink.
+    if layout_warning:
+        return sum(weight for _, _, weight in ink) < total_ink * 0.90
+    return False
+
+
 def recognize_page(page):
     readings = recognize_lines(page)
-    accepted = [line for line, score in readings if line and score >= 0.50]
+    accepted = [line for line in readings if line.text and line.confidence >= 0.50]
     if accepted:
-        text = "\n".join(accepted)
+        text = "\n".join(line.text for line in accepted)
         # Native confidence is only one signal. Sparse results stay marked for review.
         weak = len(accepted) < len(readings) * 0.80 or len(text.split()) < 8
         if not weak:
-            crops, uncertain = line_images(page_ink(page))
-            weak = uncertain or len(accepted) < len(crops) * 0.70
+            strength = page_ink(page)
+            weak = _vision_layout_needs_review(
+                _line_layout(strength), accepted, strength.shape
+            )
         return HandwritingResult(text, weak)
     return recognize_with_trocr(page)
 

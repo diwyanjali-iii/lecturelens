@@ -8,6 +8,7 @@ import platform
 import re
 import subprocess
 import sys
+from dataclasses import dataclass
 from functools import lru_cache
 from io import BytesIO
 from pathlib import Path
@@ -21,6 +22,13 @@ from lecturelens.services.handwriting_layout import Region, unruled_table_order
 
 logger = logging.getLogger(__name__)
 _compile_lock = Lock()
+
+
+@dataclass(frozen=True)
+class VisionLine:
+    text: str
+    confidence: float
+    bounds: tuple[float, float, float, float]  # Normalized top, bottom, left, right.
 
 
 @lru_cache(maxsize=1)
@@ -77,7 +85,7 @@ def _foreground_scan(pixmap):
     return data.getvalue()
 
 
-def _lecture_lines(observations, image_size=None):
+def _lecture_lines(observations, image_size):
     """Remove recognized form headers and scanner marks using their position."""
     rows = [
         (item, re.sub(r"[^a-z0-9]", "", item["text"].lower())) for item in observations
@@ -108,19 +116,30 @@ def _lecture_lines(observations, image_size=None):
             for stamp in stamps
         )
     ]
-    if image_size:
-        width, height = image_size
-        bounds = [
-            Region(
-                round((item["y"] - item["height"] / 2) * height),
-                round((item["y"] + item["height"] / 2) * height),
-                round((item["x"] - item["width"] / 2) * width),
-                round((item["x"] + item["width"] / 2) * width),
-            )
-            for item in retained
-        ]
-        retained = [retained[index] for index in unruled_table_order(bounds)]
-    return [(item["text"].strip(), float(item["confidence"])) for item in retained]
+    lines = [
+        VisionLine(
+            item["text"].strip(),
+            float(item["confidence"]),
+            (
+                item["y"] - item["height"] / 2,
+                item["y"] + item["height"] / 2,
+                item["x"] - item["width"] / 2,
+                item["x"] + item["width"] / 2,
+            ),
+        )
+        for item in retained
+    ]
+    width, height = image_size
+    bounds = [
+        Region(
+            round(top * height),
+            round(bottom * height),
+            round(left * width),
+            round(right * width),
+        )
+        for top, bottom, left, right in (line.bounds for line in lines)
+    ]
+    return [lines[index] for index in unruled_table_order(bounds)]
 
 
 def recognize_lines(page):

@@ -23,12 +23,17 @@ class Region:
 
 def unruled_table_order(boxes):
     """Reorder aligned runs of short cells while leaving surrounding text in place."""
+    return unruled_table_layout(boxes)[0]
+
+
+def unruled_table_layout(boxes):
+    """Return the reading order and whether an aligned table was found."""
     order = list(range(len(boxes)))
     if len(boxes) < 6:
-        return order
+        return order, False
     height = median(box.bottom - box.top for box in boxes)
     if height <= 0:
-        return order
+        return order, False
 
     def center(index):
         box = boxes[index]
@@ -78,6 +83,7 @@ def unruled_table_order(boxes):
     if run:
         runs.append(run)
 
+    table_found = False
     for run in runs:
         complete = [i for i, row in enumerate(run) if len(row) == len(run[0])]
         if len(complete) < 3:
@@ -100,10 +106,11 @@ def unruled_table_order(boxes):
         # Wide lines on both sides look like independent prose columns.
         if min(fill) > 0.52 or max(fill) > 0.86:
             continue
+        table_found = True
         row_major = [index for row in run for index in row]
         for slot, index in zip(sorted(row_major), row_major, strict=True):
             order[slot] = index
-    return order
+    return order, table_found
 
 
 def runs(active):
