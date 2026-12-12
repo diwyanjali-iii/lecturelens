@@ -11,7 +11,11 @@ from PIL import Image, ImageFilter, ImageOps
 from scipy import ndimage
 from scipy.signal import find_peaks
 
-from lecturelens.services.handwriting_layout import ordered_regions
+from lecturelens.services.handwriting_layout import (
+    Region,
+    ordered_regions,
+    unruled_table_order,
+)
 from lecturelens.services.model_loading import MODEL_LOAD_LOCK
 from lecturelens.services.vision_ocr import recognize_lines
 
@@ -224,6 +228,9 @@ def line_images(strength):
         body, horizontal, vertical, stroke_height, ink=mask
     )
     lines = []
+    line_boxes = []
+    # Keep ruled cells and diagram labels in the order already established above.
+    check_unruled = complex_layout and not vertical.any()
     # White margins can dominate the whole-page percentile on a short note.
     # Check the stroke pixels before treating the writing as faint.
     faint = hi < 24 and np.percentile(strength[body], 75) < 40
@@ -314,8 +321,16 @@ def line_images(strength):
                         ndimage.binary_dilation(selected, iterations=2), crop, 255
                     )
                 if len(lines) == MAX_LINES:
+                    if check_unruled:
+                        lines = [
+                            lines[index] for index in unruled_table_order(line_boxes)
+                        ]
                     return lines, True
                 lines.append(Image.fromarray(crop.astype(np.uint8)).convert("RGB"))
+                if check_unruled:
+                    line_boxes.append(Region(top, bottom, edge, far_edge))
+    if check_unruled:
+        lines = [lines[index] for index in unruled_table_order(line_boxes)]
     return lines, uncertain
 
 

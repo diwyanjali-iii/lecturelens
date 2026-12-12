@@ -112,6 +112,75 @@ def test_office_and_html_extraction():
     assert pages == [(1, "Queues")]
 
 
+def test_open_uploaded_documents_from_lecture_cards(tmp_path, monkeypatch):
+    monkeypatch.setattr("lecturelens.web.powerpoint_slide_image", lambda *a, **kw: None)
+    with pymupdf.open() as pdf:
+        for heading in ("First PDF page", "Second PDF page"):
+            pdf.new_page().insert_text((28, 40), heading)
+        pdf_bytes = pdf.tobytes()
+    deck = Presentation()
+    for heading in ("First slide", "Second slide"):
+        slide = deck.slides.add_slide(deck.slide_layouts[0])
+        slide.shapes.title.text = heading
+    pptx = BytesIO()
+    deck.save(pptx)
+
+    with TestClient(
+        create_app(tmp_path / "library.db", background_indexing=False)
+    ) as client:
+        assert client.get("/files/1/open").url.path == "/login"
+        client.get("/signup")
+        post(client, "/signup", username="viewer", password="sample passphrase")
+        post(client, "/modules", code="DSA", name="Algorithms")
+        for filename, data in (
+            ("notes.pdf", pdf_bytes),
+            ("intro.pptx", pptx.getvalue()),
+            ("reading.txt", b"Second topic\n<img src=x onerror=alert(1)>"),
+            ("archive.bin", b"\x00\x01"),
+        ):
+            uploads = client.post(
+                "/import",
+                data={"module": "DSA", "csrf": client.cookies["ll_csrf"]},
+                files={"material": (filename, data)},
+            )
+            assert uploads.status_code == 200
+        assert 'href="/files/1/open"' in uploads.text
+        assert 'href="/files/2/open"' in uploads.text
+
+        first = client.get("/files/1/open")
+        assert first.status_code == 200
+        assert 'aria-label="Module navigation"' in first.text
+        assert 'src="/files/1/pages/1"' in first.text
+        assert 'href="?position=2"' in first.text
+        second = client.get("/files/1/open?position=2")
+        assert 'src="/files/1/pages/2"' in second.text
+        assert "Second PDF page" in second.text
+        assert "First PDF page" not in second.text
+        assert 'href="?position=1"' in second.text
+        assert client.get("/files/1/pages/2").headers["content-type"] == "image/png"
+        assert client.get("/files/1/open?position=3").status_code == 404
+        assert client.get("/files/1").content == pdf_bytes
+        assert (
+            client.get("/files/1")
+            .headers["content-disposition"]
+            .startswith("attachment")
+        )
+
+        slides = client.get("/files/2/open?position=2")
+        assert 'src="/files/2/slides/2"' in slides.text
+        assert "Second slide" in slides.text
+        assert "First slide" not in slides.text
+        assert client.get("/files/2/slides/2").json() == {"text": "Second slide"}
+        assert "&lt;img src=x onerror=alert(1)&gt;" in client.get("/files/3/open").text
+        assert "Download the original" in client.get("/files/4/open").text
+
+        post(client, "/logout")
+        client.get("/signup")
+        post(client, "/signup", username="other", password="another passphrase")
+        assert client.get("/files/1/open").status_code == 404
+        assert client.get("/files/1/pages/2").status_code == 404
+
+
 def test_pdf_import_keeps_page_100_and_rejects_longer_pdfs(tmp_path, monkeypatch):
     monkeypatch.setattr(
         search, "_encode", lambda texts: [[1.0] + [0.0] * 383 for _ in texts]

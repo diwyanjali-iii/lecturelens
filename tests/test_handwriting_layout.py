@@ -6,7 +6,11 @@ import pytest
 from PIL import Image, ImageDraw
 
 from lecturelens.services import handwriting
-from lecturelens.services.handwriting_layout import ordered_regions
+from lecturelens.services.handwriting_layout import (
+    Region,
+    ordered_regions,
+    unruled_table_order,
+)
 
 
 # Check where each marked source position appears in the returned reading sequence.
@@ -37,6 +41,64 @@ def test_orders_columns_under_a_page_wide_heading():
     ) == [0, 1, 1, 2, 2, 3]
     assert uncertain
     assert not split_labels
+
+
+def test_unruled_cells_keep_their_rows_and_surrounding_text():
+    # This is the column-major sequence either recognizer can return.
+    boxes = [
+        Region(12, 31, 32, 680),
+        Region(100, 123, 60, 245),
+        Region(153, 176, 62, 278),
+        Region(205, 226, 54, 250),
+        Region(101, 128, 412, 492),
+        Region(146, 170, 417, 551),
+        Region(209, 228, 410, 502),
+        Region(314, 338, 30, 620),
+    ]
+    assert unruled_table_order(boxes) == [0, 1, 4, 2, 5, 3, 6, 7]
+    missing_cell = [
+        *boxes[:3],
+        Region(257, 278, 54, 250),
+        *boxes[4:6],
+        boxes[6],
+        Region(261, 281, 412, 505),
+        boxes[-1],
+    ]
+    assert unruled_table_order(missing_cell) == [0, 1, 4, 2, 5, 6, 3, 7, 8]
+    # Equally wide columns with the same baselines can be ordinary prose.
+    prose = (
+        boxes[:1]
+        + [Region(box.top, box.bottom, box.left, box.left + 275) for box in boxes[1:-1]]
+        + boxes[-1:]
+    )
+    assert unruled_table_order(prose) == list(range(len(prose)))
+
+
+def test_vision_orders_unruled_observations_without_changing_their_confidence():
+    from lecturelens.services.vision_ocr import _lecture_lines
+
+    lines = [
+        ("Name", 0.10, 0.20, 0.92),
+        ("Date", 0.10, 0.27, 0.78),
+        ("Fee", 0.10, 0.34, 0.87),
+        ("Text", 0.55, 0.205, 0.93),
+        ("May 10", 0.55, 0.265, 0.88),
+        ("£15", 0.55, 0.34, 0.41),
+    ]
+    observations = [
+        {
+            "text": text,
+            "x": x,
+            "y": y,
+            "confidence": confidence,
+            "width": 0.09,
+            "height": 0.028,
+        }
+        for text, x, y, confidence in lines
+    ]
+    assert _lecture_lines(observations, (950, 950)) == [
+        (lines[i][0], lines[i][3]) for i in (0, 3, 1, 4, 2, 5)
+    ]
 
 
 def test_reads_table_cells_row_by_row_between_heading_and_footer():

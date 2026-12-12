@@ -1619,6 +1619,48 @@ def create_app(database: Path = Path("lectures.db"), *, background_indexing=True
             headers=headers,
         )
 
+    @app.get("/files/{doc_id}/open")
+    def open_document(request: Request, doc_id: int, position: int = 1):
+        user = current(request)
+        if not user:
+            return redirect("/login")
+        with closing(library(user)) as conn:
+            document = conn.execute(
+                """SELECT d.id, d.module_id, d.filename, d.page_count, m.title, m.unit,
+                          mod.code
+                   FROM documents d JOIN materials m ON m.document_id=d.id
+                   JOIN modules mod ON mod.id=d.module_id WHERE d.id=?""",
+                (doc_id,),
+            ).fetchone()
+            if document is None:
+                raise HTTPException(404, "Lecture unavailable.")
+
+            unit = document["unit"]
+            extension = file_type(document["filename"])
+            recording = media_type(document["filename"]) if unit == "Segment" else None
+            count = document["page_count"] if unit not in {"File", "Segment"} else 0
+            if not 1 <= position <= max(1, count):
+                raise HTTPException(404, "Source position unavailable.")
+
+            preview = ""
+            if count and (unit == "Image" or (unit == "Page" and extension == "pdf")):
+                preview = f"/files/{doc_id}/pages/{position}"
+            elif count and unit == "Slide" and extension == "pptx":
+                preview = f"/files/{doc_id}/slides/{position}"
+            return page(
+                request,
+                conn=conn,
+                template="document_viewer.html",
+                user=user,
+                active={"id": document["module_id"]},
+                document=document,
+                count=count,
+                position=position,
+                preview=preview,
+                recording=recording,
+                text=review_text(conn, doc_id, position, None) if count else "",
+            )
+
     # Download the original file through the signed-in library’s account boundary.
     @app.get("/files/{doc_id}")
     def download(request: Request, doc_id: int):

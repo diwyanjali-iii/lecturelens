@@ -2,6 +2,7 @@
 
 from dataclasses import dataclass
 from itertools import combinations, pairwise
+from statistics import median
 
 import numpy as np
 from scipy import ndimage
@@ -18,6 +19,91 @@ class Region:
 
     def crop(self, image):
         return image[self.top : self.bottom, self.left : self.right]
+
+
+def unruled_table_order(boxes):
+    """Reorder aligned runs of short cells while leaving surrounding text in place."""
+    order = list(range(len(boxes)))
+    if len(boxes) < 6:
+        return order
+    height = median(box.bottom - box.top for box in boxes)
+    if height <= 0:
+        return order
+
+    def center(index):
+        box = boxes[index]
+        return (box.top + box.bottom) / 2
+
+    # Group by baseline before checking for repeated horizontal starts or ends.
+    rows = []
+    for index in sorted(order, key=center):
+        if not rows or center(index) - center(rows[-1][0]) > height * 0.85:
+            rows.append([])
+        rows[-1].append(index)
+    for row in rows:
+        row.sort(key=lambda index: boxes[index].left)
+
+    def aligned(row, reference):
+        # A missing observation can leave a gap in a row without ending the table.
+        columns = iter(reference)
+        return all(
+            any(
+                min(
+                    abs(boxes[cell].left - boxes[column].left),
+                    abs(boxes[cell].right - boxes[column].right),
+                )
+                <= height * 1.8
+                for column in columns
+            )
+            for cell in row
+        )
+
+    runs = []
+    run = []
+    for row in rows:
+        separated = len(row) <= 5 and all(
+            boxes[b].left - boxes[a].right >= 2.1 * height for a, b in pairwise(row)
+        )
+        if (
+            run
+            and separated
+            and 1.3 * height <= center(row[0]) - center(run[-1][0]) <= 5 * height
+            and aligned(row, run[0])
+        ):
+            run.append(row)
+            continue
+        if run:
+            runs.append(run)
+        run = [row] if separated and len(row) >= 2 else []
+    if run:
+        runs.append(run)
+
+    for run in runs:
+        complete = [i for i, row in enumerate(run) if len(row) == len(run[0])]
+        if len(complete) < 3:
+            continue
+        # Keep notes aligned below the table outside its last complete row.
+        run = run[: complete[-1] + 1]
+        if len(complete) * 5 < len(run) * 3:
+            continue
+        steps = [center(b[0]) - center(a[0]) for a, b in pairwise(run)]
+        if max(steps) > min(steps) * 1.65:
+            continue
+        columns = list(zip(*(run[index] for index in complete), strict=True))
+        starts = [median(boxes[i].left for i in column) for column in columns]
+        pitches = [b - a for a, b in pairwise(starts)]
+        fill = [
+            median(boxes[i].right - boxes[i].left for i in column)
+            / min(pitches[max(0, j - 1) : j + 1])
+            for j, column in enumerate(columns)
+        ]
+        # Wide lines on both sides look like independent prose columns.
+        if min(fill) > 0.52 or max(fill) > 0.86:
+            continue
+        row_major = [index for row in run for index in row]
+        for slot, index in zip(sorted(row_major), row_major, strict=True):
+            order[slot] = index
+    return order
 
 
 def runs(active):

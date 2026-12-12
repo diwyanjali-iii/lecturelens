@@ -1,12 +1,14 @@
 import Foundation
 import Vision
 
-// Read a page on stdin and return the recognized lines in Vision's reading order.
+// Read a page on stdin and return recognized lines with their original bounds.
 struct Line: Encodable {
     let text: String
     let confidence: Float
     let x: Double
     let y: Double
+    let width: Double
+    let height: Double
 }
 
 do {
@@ -19,7 +21,8 @@ do {
     let lines = (request.results ?? []).compactMap { observation -> Line? in
         guard let best = observation.topCandidates(1).first else { return nil }
         return Line(text: best.string, confidence: best.confidence,
-                    x: observation.boundingBox.midX, y: 1 - observation.boundingBox.midY)
+                    x: observation.boundingBox.midX, y: 1 - observation.boundingBox.midY,
+                    width: observation.boundingBox.width, height: observation.boundingBox.height)
     }
     FileHandle.standardOutput.write(try JSONEncoder().encode(lines))
 } catch {

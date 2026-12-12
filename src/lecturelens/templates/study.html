@@ -209,6 +209,7 @@
       <button type="button" data-open-dialog="upload-lecture" class="mb-4 flex w-full items-center justify-center gap-2 rounded-xl border border-dashed border-indigo-200 bg-indigo-50/60 px-3 py-3 text-sm font-semibold text-indigo-700 hover:border-indigo-400 hover:bg-indigo-50 dark:border-indigo-800 dark:bg-indigo-950/35 dark:text-indigo-300 dark:hover:border-indigo-500 dark:hover:bg-indigo-950">
         {{ icon('upload') }} Upload lectures
       </button>
+      {% set lecture_action = "inline-flex items-center rounded-full border border-slate-200 bg-white px-2.5 py-1 text-xs font-medium text-indigo-700 hover:border-indigo-300 hover:bg-indigo-50 dark:border-zinc-700 dark:bg-zinc-900 dark:text-indigo-300 dark:hover:border-indigo-700 dark:hover:bg-indigo-950" %}
       <ul class="space-y-2.5">
         {% for doc in docs %}
           {% set filename_parts = doc.filename.rsplit('.', 1) %}
@@ -223,15 +224,17 @@
               </span>
               <span class="mt-0.5 text-slate-500 group-hover:text-indigo-600 dark:text-zinc-400 dark:group-hover:text-indigo-300">{{ icon('download', 'size-3.5') }}</span>
             </a>
-            <div class="flex flex-wrap justify-end px-3 pb-2">
+            <div class="flex flex-wrap justify-end gap-1.5 px-3 pb-2">
+              <a href="/files/{{ doc.id }}/open" aria-label="Open document {{ doc.title }}"
+                 class="{{ lecture_action }}">Open document</a>
               {% if (doc.mode == 'handwriting' and doc.scanned) or doc.has_corrections %}
                 <a href="/files/{{ doc.id }}/handwriting" aria-label="Review handwriting for {{ doc.title }}"
-                   class="rounded-lg px-2 py-1 text-xs font-medium text-indigo-700 underline dark:text-indigo-300">Review handwriting</a>
+                   class="{{ lecture_action }}">Review handwriting</a>
               {% endif %}
               <button type="button" data-open-dialog="rename-lecture" data-rename-url="/files/{{ doc.id }}/rename"
                       data-lecture-title="{{ doc.title }}" aria-label="Rename {{ doc.title }}"
-                      class="rounded-lg px-2 py-1 text-xs font-medium text-indigo-700 hover:bg-indigo-50 dark:text-indigo-300 dark:hover:bg-indigo-950">Rename</button>
-              <button type="button" class="rounded-lg px-2 py-1 text-xs font-medium text-indigo-700 hover:underline dark:text-indigo-300"
+                      class="{{ lecture_action }}">Rename</button>
+              <button type="button" class="{{ lecture_action }}"
                       data-open-dialog="replace-lecture" data-replace-url="/files/{{ doc.id }}/replace"
                       aria-label="Replace or run OCR for {{ doc.title }}">Replace or run OCR</button>
             </div>

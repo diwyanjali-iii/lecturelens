@@ -17,6 +17,8 @@ from threading import Lock
 import pymupdf
 from PIL import Image
 
+from lecturelens.services.handwriting_layout import Region, unruled_table_order
+
 logger = logging.getLogger(__name__)
 _compile_lock = Lock()
 
@@ -75,7 +77,7 @@ def _foreground_scan(pixmap):
     return data.getvalue()
 
 
-def _lecture_lines(observations):
+def _lecture_lines(observations, image_size=None):
     """Remove recognized form headers and scanner marks using their position."""
     rows = [
         (item, re.sub(r"[^a-z0-9]", "", item["text"].lower())) for item in observations
@@ -97,8 +99,8 @@ def _lecture_lines(observations):
             or key.startswith(("scannedwith", "cannedwith", "innedwith"))
         )
     ]
-    return [
-        (item["text"].strip(), float(item["confidence"]))
+    retained = [
+        item
         for item, _ in rows
         if not any(abs(item["y"] - y) < 0.027 for y in headers)
         and not any(
@@ -106,6 +108,19 @@ def _lecture_lines(observations):
             for stamp in stamps
         )
     ]
+    if image_size:
+        width, height = image_size
+        bounds = [
+            Region(
+                round((item["y"] - item["height"] / 2) * height),
+                round((item["y"] + item["height"] / 2) * height),
+                round((item["x"] - item["width"] / 2) * width),
+                round((item["x"] + item["width"] / 2) * width),
+            )
+            for item in retained
+        ]
+        retained = [retained[index] for index in unruled_table_order(bounds)]
+    return [(item["text"].strip(), float(item["confidence"])) for item in retained]
 
 
 def recognize_lines(page):
@@ -130,7 +145,7 @@ def recognize_lines(page):
             check=True,
             timeout=15,
         )
-        return _lecture_lines(json.loads(completed.stdout))
+        return _lecture_lines(json.loads(completed.stdout), (image.width, image.height))
     except (
         OSError,
         subprocess.SubprocessError,

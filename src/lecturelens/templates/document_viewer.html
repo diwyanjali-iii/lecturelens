@@ -1,0 +1,80 @@
+{% extends "base.html" %}
+{% from "ui.html" import field, icon, secondary %}
+{% block title %}{{ document.title }}{% endblock %}
+{% block content %}
+<main id="main-content" tabindex="-1" class="mx-auto w-full min-w-0 max-w-6xl space-y-5 px-4 py-6 sm:px-8">
+  <header class="space-y-3">
+    <a href="/?{{ {'module': document.code}|urlencode }}" class="text-sm font-medium text-indigo-700 underline dark:text-indigo-300">Back to module</a>
+    <div class="flex flex-wrap items-start justify-between gap-3">
+      <div class="min-w-0">
+        <h1 class="break-words text-3xl font-semibold tracking-tight">{{ document.title }}</h1>
+        <p class="mt-1 break-words text-sm text-slate-600 dark:text-zinc-400">{{ document.filename }}</p>
+      </div>
+      <a href="/files/{{ document.id }}" class="{{ secondary }}">{{ icon('download') }} Download original</a>
+    </div>
+  </header>
+
+  {% if count > 1 %}
+    <nav class="flex flex-wrap items-center gap-2" aria-label="Document navigation">
+      {% if position > 1 %}
+        <a href="?position={{ position - 1 }}" class="{{ secondary }}">Previous {{ document.unit|lower }}</a>
+      {% endif %}
+      <form method="get" class="flex items-center gap-2">
+        <label for="document-position" class="text-sm font-medium">{{ document.unit }}</label>
+        <input id="document-position" class="{{ field }}" style="width: 5.5rem" name="position" type="number"
+               min="1" max="{{ count }}" value="{{ position }}" aria-describedby="document-total" required>
+        <span id="document-total" class="text-sm">of {{ count }}</span>
+        <button class="{{ secondary }}">Go</button>
+      </form>
+      {% if position < count %}
+        <a href="?position={{ position + 1 }}" class="{{ secondary }}">Next {{ document.unit|lower }}</a>
+      {% endif %}
+    </nav>
+  {% endif %}
+
+  <section class="space-y-3 rounded-xl border border-slate-200 bg-white p-4 dark:border-zinc-800 dark:bg-zinc-900" aria-label="Document content">
+    {% if preview %}
+      <img id="document-image" src="{{ preview }}" class="mx-auto block h-auto max-w-full rounded-lg"
+           alt="{{ document.unit }} {{ position }} of {{ document.title }}">
+      <p id="document-preview-status" class="text-sm" role="status" hidden></p>
+      {% if text %}
+        <details id="document-text">
+          <summary class="cursor-pointer text-sm font-semibold">Read extracted text</summary>
+          <p class="mt-3 whitespace-pre-wrap break-words text-sm leading-7">{{ text }}</p>
+        </details>
+      {% endif %}
+      <noscript><p class="text-sm">If the preview is unavailable, download the original.</p></noscript>
+    {% elif recording %}
+      {% if recording.startswith('video/') %}
+        <video src="/files/{{ document.id }}/media" class="mx-auto max-h-[65dvh] max-w-full"
+               controls preload="metadata" aria-label="{{ document.title }}"></video>
+      {% else %}
+        <audio src="/files/{{ document.id }}/media" class="w-full"
+               controls preload="metadata" aria-label="{{ document.title }}"></audio>
+      {% endif %}
+    {% elif text %}
+      <p class="whitespace-pre-wrap break-words text-sm leading-7">{{ text }}</p>
+    {% else %}
+      <p class="text-sm">A preview is unavailable for this file. Download the original to open it on your device.</p>
+    {% endif %}
+  </section>
+</main>
+{% if preview %}
+  <script>
+    (() => {
+      const image = document.getElementById("document-image");
+      function showFallback() {
+        const status = document.getElementById("document-preview-status");
+        const text = document.getElementById("document-text");
+        image.remove();
+        status.hidden = false;
+        status.textContent = text ? "Visual preview unavailable. Extracted text is shown below."
+          : "A preview is unavailable for this source. Download the original to open it on your device.";
+        if (text) text.open = true;
+      }
+      image.addEventListener("error", showFallback, {once: true});
+      if (image.complete && !image.naturalWidth) showFallback();
+    })();
+  </script>
+{% endif %}
+{% endblock %}
