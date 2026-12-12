@@ -1,110 +1,243 @@
-# LectureLens
+# 📚 LectureLens
 
-LectureLens is a local study app that searches your lecture materials and cites the sources it finds. Create an account on your computer, organize lectures into modules, and ask a question within one module or across your library. Open cited PDF pages and PowerPoint slides directly from search results.
+![Python 3.12](https://img.shields.io/badge/Python-3.12-3776AB?logo=python&logoColor=white)
+![FastAPI](https://img.shields.io/badge/FastAPI-local%20web%20app-009688?logo=fastapi&logoColor=white)
+![SQLite](https://img.shields.io/badge/SQLite-FTS5%20%2B%20sqlite--vec-003B57?logo=sqlite&logoColor=white)
+![macOS](https://img.shields.io/badge/macOS-tested%20on%20Apple%20Silicon-22272E?logo=apple&logoColor=white)
 
-## Quick start on macOS
+**Find an answer in your lectures and open the source it came from.**
 
-From an existing checkout, run `./scripts/setup` to sync Python packages, cache the search models, and start LectureLens. If uv is unavailable, the script bootstraps it with Python 3 and pip. The first run needs an internet connection.
+LectureLens is a local study workspace for lecture slides, PDFs, handwritten notes, and recordings. Organize material by module, search with a question, and verify a result against the original page, slide, or timestamp. Uploaded files and the search index stay on your computer.
 
+---
 
-These steps were tested on an Apple Silicon Mac with Python 3.12. Run each command block in **Terminal**. The first setup needs internet access for the tools, dependencies and model. Once those are cached, the app can run locally.
+## Contents
 
-### 1. Install the tools
+1. [Implementation matrix](#implementation-matrix)
+2. [System architecture](#system-architecture)
+3. [Core features](#core-features)
+4. [Technology stack](#technology-stack)
+5. [Library data model](#library-data-model)
+6. [Getting started](#getting-started)
+7. [Demo walkthrough](#demo-walkthrough)
+8. [Verification](#verification)
+9. [Project walkthrough questions](#project-walkthrough-questions)
+10. [Optional setup and troubleshooting](#optional-setup-and-troubleshooting)
 
-Run `git --version`. If macOS prompts you to install its developer tools, complete the installation before continuing. LectureLens uses **uv** to install Python and manage the project's packages. Check whether it is installed with `uv --version`. If the command is missing, use the [official uv installation instructions](https://docs.astral.sh/uv/getting-started/installation/), then reopen Terminal.
+## Implementation matrix
 
-### 2. Download the project and create its environment
+| Capability | LectureLens implementation | Where to look |
+| --- | --- | --- |
+| Local accounts and modules | Each account manages its own library, with profile details and a module sidebar. | [Account storage](src/lecturelens/accounts.py) · [Web routes](src/lecturelens/web.py) |
+| Batch import and indexing | Import multiple files together, skip duplicates within a module, and track indexing on each lecture card. | [File extraction](src/lecturelens/services/lecture_files.py) · [Index queue](src/lecturelens/services/index_queue.py) |
+| Cited search | Find a short answer or see separate, cited excerpts for matching words. Filter by module, lecture, file type, and upload date. | [Search](src/lecturelens/services/search.py) · [Answer excerpts](src/lecturelens/services/answers.py) |
+| Handwriting OCR and review | Read image-only pages and slides, order aligned table cells by row, and correct OCR text beside the original. | [OCR](src/lecturelens/services/handwriting.py) · [Reading order](src/lecturelens/services/handwriting_layout.py) · [Review](src/lecturelens/services/handwriting_review.py) |
+| In-app document viewer | Open an upload from its lecture card, move through pages or slides, read available text, or download the original. | [Document viewer](src/lecturelens/templates/document_viewer.html) |
+| Study workspace and backup | Keep bookmarks, notes, and saved searches. Export and restore a ZIP of the library and its study records. | [Study records](src/lecturelens/services/workspace.py) · [Backup and restore](src/lecturelens/services/backup.py) |
+
+## System architecture
+
+```mermaid
+flowchart TD
+    Browser["Browser · library, search, and document viewer"]
+    App["FastAPI · accounts, uploads, search, and previews"]
+    Extract["Extract embedded text, run OCR, or transcribe audio"]
+    Index["Create passages with page, slide, or time references"]
+    Store[("Per-account SQLite · originals, passages, and study records")]
+    Keyword["FTS5 keyword search · answers and related excerpts"]
+    Semantic["sqlite-vec · related sources and hybrid retrieval"]
+    Preview["Original page, slide, or recording preview"]
+
+    Browser --> App
+    App -->|Upload| Extract
+    Extract --> Index --> Store
+    App -->|Search| Keyword
+    Store --> Keyword
+    Store --> Semantic
+    Keyword -->|Cited result| Browser
+    Semantic -->|Related sources| Browser
+    App -->|Open source| Preview
+    Store --> Preview --> Browser
+```
+
+1. **Read the source.** Extract embedded text from PDFs and PowerPoint decks. Image-only pages and slides can go through OCR. Recording transcripts include playback timestamps.
+2. **Build the index.** Store short passages with their source location. SQLite FTS5 indexes text, and the background worker builds embeddings for semantic retrieval.
+3. **Return evidence.** The main Search box matches words in the selected references. Direct answers and related excerpts include links to their sources.
+
+## Core features
+
+### Search and verify
+
+Ask within one module or select **All modules**. Expand a citation to open the source. If the selected material lacks a direct answer, LectureLens shows an unavailable notice and places matching excerpts under their own keyword headings.
+
+### Open documents and review handwriting
+
+Choose **Open document** on a lecture card and browse with **Previous**, **Next**, or the page or slide number field. **Download original** retrieves the uploaded file. PowerPoint visual rendering uses LibreOffice when available, with extracted text available as a fallback when the slide has readable text.
+
+Choose **Review handwriting** to compare the scan with editable OCR text. Saving a correction updates search for that page or slide and keeps its original citation. **Needs review** identifies pages that may need a closer look.
+
+### Organize study material
+
+Use **Bookmark or note** to keep a source for later. **My study space** collects your bookmarks, notes, and saved searches. **Settings** includes model selection and library backup and restore.
+
+## Technology stack
+
+| Layer | Tools |
+| --- | --- |
+| Web application | Python 3.12, FastAPI, Uvicorn |
+| Interface | Jinja2, Tailwind CSS, browser JavaScript |
+| Local storage and retrieval | SQLite, FTS5, sqlite-vec |
+| Semantic retrieval | MiniLM, optional BGE Small, optional cross-encoder reranking |
+| Documents and previews | PyMuPDF, python-pptx, LibreOffice for visual PPTX rendering |
+| OCR and recordings | Apple Vision, TrOCR, Tesseract, Faster Whisper |
+| Development checks | uv, pytest, Ruff, GitHub Actions |
+
+## Library data model
+
+Account and session records live in a separate account database. Each library database keeps the uploaded originals, source locations, extracted text, search indexes, and study records.
+
+```mermaid
+erDiagram
+    MODULES ||--o{ DOCUMENTS : contains
+    DOCUMENTS ||--|| MATERIALS : stores
+    DOCUMENTS ||--o{ CHUNKS : splits_into
+    DOCUMENTS ||--o{ HANDWRITING_PAGES : reviews
+    DOCUMENTS ||--o{ STUDY_NOTES : annotates
+    CHUNKS ||--o| VEC_CHUNKS : embeds
+```
+
+`chunks.page_number` records the cited position. It can refer to a PDF page, PowerPoint slide, sheet, or recording segment. Recording times are stored separately in `media_timestamps`. [Database schema](src/lecturelens/db/connection.py) · [Workspace tables](src/lecturelens/services/workspace.py)
+
+## Getting started
+
+The setup below was tested on Apple Silicon macOS. You need access to the repository and an internet connection for the initial package and model downloads.
 
 ```bash
 git clone https://github.com/diwyanjali-iii/lecturelens.git
 cd lecturelens
+./scripts/setup
+```
+
+Open [LectureLens on your computer](http://127.0.0.1:8765/) and choose **Create an account**. Keep the terminal running while you use the app.
+
+Run this command from the project folder to start again.
+
+```bash
+uv run --locked python -m lecturelens.web
+```
+
+The setup script can bootstrap uv when it is missing. See [Optional setup and troubleshooting](#optional-setup-and-troubleshooting) for manual installation, OCR language data, and additional models.
+
+## Demo walkthrough
+
+1. Create a module named **Algorithms** with code `CS101`.
+2. Save `A queue removes items in the order they arrived.` in a plain-text file named `queues.txt`.
+3. Upload the file and ask **What is a queue?** Expand the citation to verify the answer.
+4. Upload a PDF or PowerPoint deck. On its lecture card, choose **Open document** and navigate to a different page or slide.
+5. Import a scan with handwriting OCR enabled. Select **Review handwriting**, correct a line, save it, and search for the corrected wording.
+
+## Verification
+
+| Check | Recorded result |
+| --- | --- |
+| Automated suite | 71 tests passed. Ruff reported no issues. |
+| Gridless handwritten tables | On six controlled layouts assembled from annotated GNHK handwriting, word error fell from 80.0% to 42.3% with Apple Vision and from 76.9% to 53.8% with TrOCR. |
+| OCR processing and review warnings | Total warm extraction time was 2.59 → 2.60 s with Apple Vision and 6.24 → 5.95 s with TrOCR. Both engines flagged all six layouts before and after. |
+| Viewer | Brave checks covered PDF page navigation and the PowerPoint text fallback, including a narrow-screen layout check. |
+
+```bash
+uv run --locked ruff check src tests
+uv run --locked pytest -q
+uv run --locked python -m lecturelens.services.evaluate --demo
+```
+
+See the [automated check workflow](.github/workflows/checks.yml) and the [GNHK handwriting dataset](https://github.com/GoodNotes/GNHK-dataset).
+
+## Project walkthrough questions
+
+### How can someone verify an answer?
+
+Each result carries a citation that opens the original page, slide, or recording at the relevant position.
+
+### When does OCR run?
+
+LectureLens reads embedded text directly. When handwriting OCR is enabled, it can recognize image-only pages and slides. Printed-text OCR is available separately.
+
+### What changes when someone corrects OCR text?
+
+LectureLens updates the searchable passages and embeddings for the corrected page or slide. The original upload and source location stay available.
+
+### What runs locally?
+
+The web server, account libraries, search index, and recognition models run on your computer. Initial setup downloads the dependencies and models.
+
+## Optional setup and troubleshooting
+
+<details>
+<summary>Manual setup and PyCharm</summary>
+
+Run the following from the repository folder with uv installed. [uv installation guide](https://docs.astral.sh/uv/getting-started/installation/)
+
+```bash
 uv python install 3.12
 uv sync --locked --python 3.12
+uv run --locked python -c 'from sentence_transformers import CrossEncoder, SentenceTransformer; SentenceTransformer("sentence-transformers/all-MiniLM-L6-v2"); CrossEncoder("cross-encoder/ms-marco-MiniLM-L6-v2")'
+uv run --locked python -m lecturelens.web
 ```
 
-If you already cloned this project, open Terminal in the folder containing `pyproject.toml` and run the last two commands. For a private repository, GitHub Desktop can clone it after you sign in with an account that has access.
-
-The sync command creates a folder called `.venv` with the exact package versions from `uv.lock`. The remaining commands use that environment through `uv run`.
-
-### 3. Cache the search models once
+In PyCharm, open the repository folder and select `.venv/bin/python` as the interpreter. To restart automatically when Python source changes, launch Uvicorn in reload mode.
 
 ```bash
-uv run python -c 'from sentence_transformers import CrossEncoder, SentenceTransformer; SentenceTransformer("sentence-transformers/all-MiniLM-L6-v2"); CrossEncoder("cross-encoder/ms-marco-MiniLM-L6-v2")'
+uv run --locked python -m uvicorn lecturelens.web:create_app --factory --app-dir src --reload --reload-dir src --port 8765
 ```
 
-The main **Search** box uses keyword matches. Related sources use embeddings, with MiniLM as the default. The search evaluation combines embeddings and keyword matches and can rerank results with the cross-encoder. The models run locally after setup.
+</details>
 
-To compare BGE embeddings, cache the alternative model and start the app with `LECTURELENS_EMBEDDING_MODEL=bge`:
+<details>
+<summary>OCR, PowerPoint previews, and recordings</summary>
 
-```bash
-uv run python -c 'from sentence_transformers import SentenceTransformer; SentenceTransformer("BAAI/bge-small-en-v1.5")'
-LECTURELENS_EMBEDDING_MODEL=bge uv run python -m lecturelens.web
-```
-
-Switching embedding models rebuilds the vector index the next time LectureLens needs it.
-
-### 4. Launch LectureLens
-
-```bash
-uv run python -m lecturelens.web
-```
-
-Keep Terminal open and visit [the local LectureLens app](http://127.0.0.1:8765/) in Brave or another browser. Choose **Create an account** on your first visit. This account belongs to your local installation. Press **Control+C** in Terminal to stop the app. To use it again, return to the project folder and repeat the launch command.
-
-### 5. Try a first search
-
-1. Create a plain-text file named `queues.txt` containing the sentence “A queue removes items in the order they arrived.”
-2. In LectureLens, add a module named **Algorithms** with the code **CS101**.
-3. Select the module, open **Upload lectures**, attach the file, and choose **Import files**. You can select multiple files at once. Each title comes from its filename without the extension. Use **Rename** on a lecture card to change its title.
-4. Ask **What is a queue?** Look for the saved sentence and its source file in the result. To search more than one module, select **All modules**. Expand a PDF or PowerPoint citation to open the cited page or slide.
-
-## Optional setup for PowerPoint, images, and recordings
-
-**PowerPoint slides.** Install LibreOffice for full visual previews of cited PPTX slides. LectureLens looks for the macOS application or the `soffice` command. If neither is available, the preview can show extracted text or display an image-only slide with a single embedded image. [LibreOffice downloads](https://www.libreoffice.org/download/download-libreoffice/)
-
-**Printed-text OCR.** To read printed text in scans, install the English Tesseract language data. On macOS, run the following commands.
-
-```bash
-mkdir -p "$HOME/.local/share/lecturelens/tessdata"
-curl -fL https://raw.githubusercontent.com/tesseract-ocr/tessdata_fast/4.1.0/eng.traineddata \
-  -o "$HOME/.local/share/lecturelens/tessdata/eng.traineddata"
-```
-
-When importing a print scan, turn off **Read handwriting on image-only pages and slides** and select **Use printed-text OCR if handwriting OCR is off**. If you already use `TESSDATA_PREFIX`, it should point to the directory containing `eng.traineddata`.
-
-**Audio and video:** Cache the Whisper Base speech model before importing recordings:
-
-```bash
-uv run python -c 'from faster_whisper import WhisperModel; WhisperModel("base", device="cpu", compute_type="int8")'
-```
-
-PDF imports support up to 100 pages per file. LectureLens also extracts text from common documents, slide decks and spreadsheets. Files without extractable content are kept as downloadable attachments.
-
-## Answers, importing, and backups
-
-- **Search** shows a short, cited answer when the selected references support one. When the answer is unavailable, each matching keyword can have its own card with a short cited excerpt. Expand a citation to open the source, copy the citation, or download the file.
-- **Upload lectures** reads the source files and queues embeddings in the background. Progress appears on the lecture cards. **Replace or run OCR** can re-index a lecture from a replacement file or run OCR on its existing scan, preserving the lecture title.
-- LectureLens reads embedded text directly from PDF pages and PPTX slides. Handwriting OCR is enabled by default for image-only pages, image-only slides with embedded pictures, and standalone images. On macOS with the Command Line Tools installed, handwriting OCR uses Apple Vision locally. LectureLens falls back to TrOCR when Vision is unavailable or finds no usable lines. To use the TrOCR fallback, cache the model once.
+- **PowerPoint previews.** Install LibreOffice for full slide rendering. [LibreOffice downloads](https://www.libreoffice.org/download/download-libreoffice/)
+- **Handwriting OCR.** Apple Vision uses the macOS Command Line Tools. To cache the TrOCR fallback, run the following.
 
   ```bash
-  uv run python -c 'from lecturelens.services.handwriting import MODEL; from huggingface_hub import snapshot_download; snapshot_download(MODEL, allow_patterns=["*.json", "*.txt", "*.model", "model.safetensors"])'
+  uv run --locked python -c 'from lecturelens.services.handwriting import MODEL; from huggingface_hub import snapshot_download; snapshot_download(MODEL, allow_patterns=["*.json", "*.txt", "*.model", "model.safetensors"])'
   ```
 
-- **Review handwriting** shows the source beside editable OCR text. Saving updates search for that page or slide and preserves the original upload and citation.
-- Set `LECTURELENS_PDF_PAGE_LIMIT` when launching the app to change the 100-page default, up to 1,000 pages.
-- **Settings** switches between cached embedding models. Use **Download backup** to save a ZIP with your modules, original files and indexed passages. **Restore backup** merges it into the signed-in library and skips duplicates by file hash.
+- **Printed scans.** Install the English Tesseract language data. In the upload form, turn off **Read handwriting on image-only pages and slides** and select **Use printed-text OCR if handwriting OCR is off**.
 
-## Evaluate search quality
+  ```bash
+  mkdir -p "$HOME/.local/share/lecturelens/tessdata"
+  curl -fL https://raw.githubusercontent.com/tesseract-ocr/tessdata_fast/4.1.0/eng.traineddata \
+    -o "$HOME/.local/share/lecturelens/tessdata/eng.traineddata"
+  ```
 
-Run a small sample evaluation, or supply your own manifest. The evaluator creates a disposable library, measures exact citations within the module and across all modules, and prints a Markdown table. OCR applies to scanned PDF pages.
+  If you use `TESSDATA_PREFIX`, point it to the directory containing `eng.traineddata`.
+
+- **Recordings.** Cache Whisper Base once before importing audio or video.
+
+  ```bash
+  uv run --locked python -c 'from faster_whisper import WhisperModel; WhisperModel("base", device="cpu", compute_type="int8")'
+  ```
+
+</details>
+
+<details>
+<summary>Embedding models and custom evaluation</summary>
+
+To use BGE Small for semantic retrieval, cache it and select it in **Settings** or launch with `LECTURELENS_EMBEDDING_MODEL=bge` before saving a preference. Changing models rebuilds the vector index the next time LectureLens needs it.
 
 ```bash
-uv run python -m lecturelens.services.evaluate --demo
-uv run python -m lecturelens.services.evaluate cases.json --ocr both --json-out current.json
-uv run python -m lecturelens.services.evaluate cases.json --baseline current.json
+uv run --locked python -c 'from sentence_transformers import SentenceTransformer; SentenceTransformer("BAAI/bge-small-en-v1.5")'
 ```
 
-Use paths relative to the manifest. CSV cases are also accepted with `--cases questions.csv` and columns `module,file,position,question`.
+Run the evaluation on your own manifest or compare it with a previous run.
+
+```bash
+uv run --locked python -m lecturelens.services.evaluate cases.json --ocr both --json-out current.json
+uv run --locked python -m lecturelens.services.evaluate cases.json --baseline current.json
+```
+
+Use paths relative to the manifest. For CSV cases, use `--cases questions.csv` with `module,file,position,question` columns.
 
 ```json
 {
@@ -113,30 +246,9 @@ Use paths relative to the manifest. CSV cases are also accepted with `--cases qu
 }
 ```
 
-## Study workspace
+</details>
 
-- Open **Filters** below the question box to narrow search by lecture, file type, or upload date. **Save search** keeps the question, module, and filters together.
-- Use **Bookmark or note** on a PDF page or PowerPoint slide. Open **My study space** to revisit your notes, bookmarks, saved searches, and 30 most recent distinct searches. Clearing history keeps saved searches.
-- **View source**, **Open page**, and **Open slide** highlight matching text when the preview can locate it. **Related slides** finds similar slides and PDF pages in the same module. **Copy citation** copies the lecture and source location.
-- Choose **Play from** on a transcription result to open the recording at its cited time. Older recordings use their original minute-and-second markers. Playback also depends on the browser's support for the recording's media format.
-- Library backups include notes, bookmarks, saved searches, and recording timestamps. Recent search history stays in the account.
-
-## Working in PyCharm
-
-Open the cloned project folder. In PyCharm's Python interpreter settings, select the existing interpreter at `.venv/bin/python`. Run this from the project root in PyCharm’s Terminal to restart the server automatically when Python files change.
-
-```bash
-uv run python -m uvicorn lecturelens.web:create_app --factory --app-dir src --reload --reload-dir src --port 8765
-```
-
-Open [LectureLens](http://127.0.0.1:8765/) in your browser. Saving edits to `src/lecturelens/templates/study.html` or `theme.css` refreshes the browser preview automatically. After saving Python changes, refresh the browser to see the restarted app.
-
-## Tests and troubleshooting
-
-```bash
-uv run pytest -q
-```
-
-- **Address already in use:** An app is using port 8765. If LectureLens is already running, open its local browser address.
-- **Search model missing:** Run step 3 while online under the same macOS account you use to start the app.
-- **SQLite extension error:** Repeat step 2 with uv's managed Python 3.12. LectureLens loads the sqlite-vec extension.
+- **Port 8765 is in use.** If LectureLens is already running, open the [local app](http://127.0.0.1:8765/).
+- **An embedding model is missing.** Cache it while online under the same macOS account used to run LectureLens.
+- **SQLite extension fails to load.** Recreate the environment with uv’s managed Python 3.12 and the locked dependencies.
+- **A PDF exceeds the page limit.** Set `LECTURELENS_PDF_PAGE_LIMIT` when launching the app. The default is 100 pages and the maximum is 1,000.
