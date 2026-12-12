@@ -480,6 +480,8 @@ def create_app(database: Path = Path("lectures.db"), *, background_indexing=True
             docs = conn.execute(
                 """SELECT d.id,d.filename,m.title,m.unit,count(c.id) AS passages,
                        i.scanned, i.weak, i.mode,
+                       (SELECT count(*) FROM handwriting_pages h WHERE h.document_id=d.id
+                        AND i.mode='handwriting' AND h.weak=1 AND h.corrected=0) AS review_count,
                        EXISTS(SELECT 1 FROM handwriting_pages h WHERE h.document_id=d.id
                               AND h.corrected=1) AS has_corrections
                 FROM documents d JOIN materials m ON m.document_id=d.id
@@ -1311,18 +1313,31 @@ def create_app(database: Path = Path("lectures.db"), *, background_indexing=True
             raise HTTPException(404, "The original pages are unavailable.") from exc
         return source, pages
 
-    def review_editor(request, conn, user, source, pages, page_number, **values):
+    def warning_pages(pages):
+        return {
+            number: row
+            for number, row in pages.items()
+            if row and row["weak"] and not row["corrected"]
+        }
+
+    def review_editor(
+        request, conn, user, source, pages, page_number, *, queue=False, **values
+    ):
+        warnings = warning_pages(pages)
         return page(
             request,
             conn=conn,
             template="handwriting_review.html",
             user=user,
             source=source,
-            pages=pages,
+            pages=warnings if queue else pages,
             page_number=page_number,
             active={"id": source["module_id"]},
             max_review_text=MAX_REVIEW_TEXT,
-            has_page_warnings=any(row and row["weak"] for row in pages.values()),
+            queue=queue,
+            remaining=len(warnings),
+            unlocated_warnings=source["mode"] == "handwriting"
+            and (source["weak"] or 0) > len(warnings),
             **values,
         )
 
@@ -1332,16 +1347,21 @@ def create_app(database: Path = Path("lectures.db"), *, background_indexing=True
         doc_id: int,
         page_number: int | None = None,
         saved: bool = False,
+        queue: bool = False,
+        saved_page: int | None = None,
     ):
         user = current(request)
         if not user:
             return redirect("/login")
         with closing(library(user)) as conn:
             source, pages = handwriting_source(conn, doc_id)
-            if page_number is None:
-                warnings = [
-                    number for number, row in pages.items() if row and row["weak"]
-                ]
+            warnings = warning_pages(pages)
+            if queue and page_number not in warnings:
+                first = next(iter(warnings), None)
+                page_number = next(
+                    (number for number in warnings if number > (saved_page or 0)), first
+                )
+            elif page_number is None:
                 unreviewed = [
                     number
                     for number, row in pages.items()
@@ -1349,7 +1369,16 @@ def create_app(database: Path = Path("lectures.db"), *, background_indexing=True
                 ]
                 page_number = next(iter(warnings or unreviewed or pages), None)
             if page_number is None:
-                return review_editor(request, conn, user, source, pages, None)
+                return review_editor(
+                    request,
+                    conn,
+                    user,
+                    source,
+                    pages,
+                    None,
+                    queue=queue,
+                    saved_page=saved_page if queue else None,
+                )
             if page_number not in pages:
                 raise HTTPException(
                     404, "Handwriting review is unavailable for this page."
@@ -1365,7 +1394,8 @@ def create_app(database: Path = Path("lectures.db"), *, background_indexing=True
                 page_number,
                 text=text,
                 revision_token=revision(source, stored, text),
-                saved=saved,
+                queue=queue,
+                saved_page=saved_page if queue else page_number if saved else None,
             )
 
     @app.post("/files/{doc_id}/handwriting")
@@ -1376,6 +1406,7 @@ def create_app(database: Path = Path("lectures.db"), *, background_indexing=True
         text: str = Form("", max_length=MAX_REVIEW_TEXT),
         revision_token: str = Form(max_length=64),
         csrf: str = Form(),
+        queue: bool = Form(False),
     ):
         user = current(request)
         if not user:
@@ -1403,6 +1434,7 @@ def create_app(database: Path = Path("lectures.db"), *, background_indexing=True
                             page_number,
                             text=text,
                             revision_token=revision_token,
+                            queue=queue,
                             status=409,
                             message="This page changed. Reload the saved text before editing again.",
                         )
@@ -1418,12 +1450,14 @@ def create_app(database: Path = Path("lectures.db"), *, background_indexing=True
                     page_number,
                     text=text,
                     revision_token=revision_token,
+                    queue=queue,
                     status=503,
                     message="The search index could not update. Your draft is below. Try saving again.",
                 )
-        return redirect(
-            f"/files/{doc_id}/handwriting", page_number=page_number, saved="true"
-        )
+        route = f"/files/{doc_id}/handwriting"
+        if queue:
+            return redirect(route, queue="true", saved_page=page_number)
+        return redirect(route, page_number=page_number, saved="true")
 
     def preview_match(conn, doc_id, position, match, question):
         if match is None:

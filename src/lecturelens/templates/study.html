@@ -240,7 +240,13 @@
             </div>
             <p id="index-progress-{{ doc.id }}" class="px-3 text-xs text-slate-600 dark:text-zinc-300" role="status"></p>
             {% if doc.scanned %}
-              <p class="px-3 pb-2 text-xs">{{ doc.scanned }} image-only {{ 'slide' if doc.unit == 'Slide' else 'page' }}{{ '' if doc.scanned == 1 else 's' }}{% if doc.mode == 'off' %} · OCR available{% elif doc.weak %} · {{ doc.weak }} OCR {{ 'slide' if doc.unit == 'Slide' else 'page' }}{{ ' needs' if doc.weak == 1 else 's need' }} review{% endif %}</p>
+              <div class="flex flex-wrap items-center gap-2 px-3 pb-2 text-xs">
+                <p>{{ doc.scanned }} image-only {{ 'slide' if doc.unit == 'Slide' else 'page' }}{{ '' if doc.scanned == 1 else 's' }}{% if doc.mode == 'off' %} · OCR available{% elif doc.weak and not doc.review_count %} · {{ doc.weak }} OCR {{ 'slide' if doc.unit == 'Slide' else 'page' }}{{ ' needs' if doc.weak == 1 else 's need' }} review{% endif %}</p>
+                {% if doc.review_count %}
+                  <a href="/files/{{ doc.id }}/handwriting?queue=true" class="{{ lecture_action }}"
+                     aria-label="Needs review ({{ doc.review_count }}) for {{ doc.title }}">Needs review ({{ doc.review_count }})</a>
+                {% endif %}
+              </div>
             {% endif %}
           </li>
         {% else %}

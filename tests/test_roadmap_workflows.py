@@ -198,7 +198,7 @@ def test_scanned_page_can_be_reindexed_with_handwriting_ocr(client, monkeypatch)
     )
     result = post(client, "/files/1/replace", handwritten="true")
     assert result.status_code == 200
-    assert "1 OCR page needs review" in result.text
+    assert "Needs review (1)" in result.text
     assert client.get("/files/1").content == data
     result = client.get("/search?module=DSA&question=Queue")
     assert "Queue serves the oldest entry first." in result.text
@@ -823,6 +823,94 @@ def test_handwriting_editor_indexes_only_the_corrected_pdf_page(
     assert client.get("/files/1/pages/1?text_only=true").json()["text"] == new_text
 
 
+def test_handwriting_queue_advances_through_flagged_pages(client, monkeypatch):
+    signup(client)
+    post(client, "/modules", code="DSA", name="Algorithms")
+    image = BytesIO()
+    Image.new("RGB", (80, 50), "white").save(image, format="PNG")
+    with pymupdf.open() as pdf:
+        pdf.new_page().insert_text((30, 40), "Digitally authored lecture introduction.")
+        for _ in range(3):
+            pdf.new_page().insert_image(
+                pymupdf.Rect(0, 0, 160, 100), stream=image.getvalue()
+            )
+        original = pdf.tobytes()
+
+    def recognize(page):
+        return {
+            1: handwriting.HandwritingResult(
+                "Borderless table row: Oxidaton · iron.", True
+            ),
+            2: handwriting.HandwritingResult(
+                "An accurately read handwritten note.", False
+            ),
+            3: handwriting.HandwritingResult(
+                "Revise the second handwritten example.", True
+            ),
+        }[page.number]
+
+    monkeypatch.setattr(handwriting, "recognize_page", recognize)
+    result = upload(client, "mixed.pdf", original, handwritten="true")
+    assert 'href="/files/1/handwriting?queue=true"' in result.text
+    assert "Needs review (2)" in result.text
+
+    queue = client.get("/files/1/handwriting?queue=true")
+    assert queue.status_code == 200
+    assert "2 flagged pages remaining" in queue.text
+    assert "OCR text for page 2" in queue.text
+    options = re.search(r'<select id="review-page".*?</select>', queue.text, re.DOTALL)[
+        0
+    ]
+    assert re.findall(r'<option value="(\d+)"', options) == ["2", "4"]
+    assert "Save and review next" in queue.text
+
+    revision = review_revision(client, 2)
+    saved = post(
+        client,
+        "/files/1/handwriting",
+        page_number=2,
+        text="Oxidation · iron.",
+        revision_token=revision,
+        queue="true",
+    )
+    assert "Page 2 saved and ready to search." in saved.text
+    assert "1 flagged page remaining" in saved.text
+    assert "OCR text for page 4" in saved.text
+    assert "Needs review (1)" in client.get("/?module=DSA").text
+    search_result = client.get("/search?module=DSA&question=oxidation")
+    assert "Oxidation · iron." in search_result.text
+    assert 'data-citation-url="/files/1/pages/2"' in search_result.text
+    assert client.get("/files/1").content == original
+
+    stale = post(
+        client,
+        "/files/1/handwriting",
+        page_number=2,
+        text="Draft to keep.",
+        revision_token=revision,
+        queue="true",
+    )
+    assert stale.status_code == 409
+    assert "Draft to keep." in stale.text
+    assert "Needs review (1)" in client.get("/?module=DSA").text
+
+    finished = post(
+        client,
+        "/files/1/handwriting",
+        page_number=4,
+        text="Second handwritten example corrected.",
+        revision_token=review_revision(client, 4),
+        queue="true",
+    )
+    assert "Page 4 saved and ready to search." in finished.text
+    assert "0 flagged pages remaining" in finished.text
+    assert "Save and review next" not in finished.text
+    assert "Needs review (" not in client.get("/?module=DSA").text
+    assert (
+        "OCR text for page 3" in client.get("/files/1/handwriting?page_number=3").text
+    )
+
+
 def test_handwriting_editor_handles_legacy_images_and_backup(
     client, monkeypatch, tmp_path
 ):
@@ -849,6 +937,13 @@ def test_handwriting_editor_handles_legacy_images_and_backup(
     ]
     with closing(get_connection(database)) as conn, conn:
         conn.execute("DELETE FROM handwriting_pages")
+    assert (
+        'href="/files/1/handwriting?queue=true"' not in client.get("/?module=DSA").text
+    )
+    assert (
+        "An earlier import recorded some warnings"
+        in client.get("/files/1/handwriting").text
+    )
     rev = review_revision(client, 2)
     assert client.get("/files/1/pages/2").headers["content-type"] == "image/png"
     assert (

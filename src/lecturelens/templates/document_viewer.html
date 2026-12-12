@@ -1,10 +1,10 @@
 {% extends "base.html" %}
-{% from "ui.html" import field, icon, secondary %}
+{% from "ui.html" import back_to_module, field, icon, secondary %}
 {% block title %}{{ document.title }}{% endblock %}
 {% block content %}
 <main id="main-content" tabindex="-1" class="mx-auto w-full min-w-0 max-w-6xl space-y-5 px-4 py-6 sm:px-8">
   <header class="space-y-3">
-    <a href="/?{{ {'module': document.code}|urlencode }}" class="text-sm font-medium text-indigo-700 underline dark:text-indigo-300">Back to module</a>
+    {{ back_to_module(document.code) }}
     <div class="flex flex-wrap items-start justify-between gap-3">
       <div class="min-w-0">
         <h1 class="break-words text-3xl font-semibold tracking-tight">{{ document.title }}</h1>
