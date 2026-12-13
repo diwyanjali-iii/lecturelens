@@ -32,6 +32,7 @@ from lecturelens.db.connection import get_connection, init_db, init_search_index
 from lecturelens.services.answers import (
     Answer,
     LocalAnswerUnavailable,
+    compound_answer,
     definition_from_passages,
     excerpt_from_matches,
     fallback_keywords,
@@ -885,9 +886,11 @@ def create_app(database: Path = Path("lectures.db"), *, background_indexing=True
                         (hit["document_id"], hit["page_number"]),
                     ).fetchone()
                 }
-                answer = definition_from_passages(
-                    question, hits, reviewed_positions=reviewed
-                )
+                answer = compound_answer(question, hits, reviewed_positions=reviewed)
+                if answer is None:
+                    answer = definition_from_passages(
+                        question, hits, reviewed_positions=reviewed
+                    )
                 if answer is None:
                     if with_answer:
                         try:

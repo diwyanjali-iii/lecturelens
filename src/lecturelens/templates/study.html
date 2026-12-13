@@ -91,7 +91,7 @@
               {% if excerpts %}
                 <h3 class="text-sm font-semibold">Related keyword matches</h3>
               {% else %}
-                <p class="text-sm text-slate-600 dark:text-zinc-400">{{ 'No keywords from this question were found.' if no_confident_match or results else 'No searchable passages match these filters.' if filters.params() else 'There are no searchable passages in this selection yet.' }}</p>
+                <p class="text-sm text-slate-600 dark:text-zinc-400">{{ 'No relevant keyword excerpts were found.' if no_confident_match or results else 'No searchable passages match these filters.' if filters.params() else 'There are no searchable passages in this selection yet.' }}</p>
               {% endif %}
             {% endif %}
             {% for number, text, keyword in excerpts %}

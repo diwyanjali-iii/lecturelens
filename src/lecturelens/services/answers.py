@@ -4,6 +4,7 @@ import json
 import os
 import re
 from dataclasses import dataclass
+from itertools import pairwise
 from textwrap import shorten
 from urllib.error import HTTPError, URLError
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
@@ -120,6 +121,7 @@ def _word_forms(word):
 _REQUEST_WORDS = {
     "define", "describe", "explain", "meaning", "please", "tell", "list",
     "part", "parts", "component", "components", "example", "examples",
+    "main", "remaining", "per",
 }  # fmt: skip
 
 
@@ -132,11 +134,23 @@ def keyword_excerpts(question, passages):
     """Choose a short source excerpt for each keyword found in the references."""
     keywords = {word: _word_forms(word) for word in fallback_keywords(question)}
     query_forms = set().union(*keywords.values())
-    originals = {word.casefold(): word for word in TOKEN.findall(question)}
+    question_words = TOKEN.findall(question)
+    originals = {word.casefold(): word for word in question_words}
+    ordered_pairs = {
+        (a, b)
+        for a, b in pairwise(word.casefold() for word in question_words)
+        if a in keywords and b in keywords and a != b
+    }
     candidates = {}
     for number, hit in enumerate(passages, 1):
-        for segment in re.split(r"(?<=[.!?])\s+|\n+|\s+[•▪]\s*", hit["content"]):
+        for segment in _excerpt_segments(hit["content"]):
             sentence = " ".join(segment.split())
+            if re.match(
+                r"^(?:search (?:about|for|online)|look up|find out|research)\b",
+                sentence,
+                flags=re.IGNORECASE,
+            ):
+                continue
             # Center long extracts near the actual match, including matches late in a chunk.
             starts = {0}
             if len(sentence) > 240:
@@ -148,29 +162,47 @@ def keyword_excerpts(question, passages):
                         starts.add(boundary + 1 if boundary != -1 else token.start())
             for start in sorted(starts):
                 excerpt = shorten(sentence[start:], width=240, placeholder="…")
-                forms = {
-                    form
-                    for word in TOKEN.findall(excerpt.casefold())
-                    for form in _word_forms(word)
-                }
+                words = [
+                    _word_forms(word) for word in TOKEN.findall(excerpt.casefold())
+                ]
+                if len(words) < 3 or excerpt.endswith("?"):
+                    continue
+                forms = set().union(*words)
                 matched = tuple(word for word in keywords if forms & keywords[word])
                 if matched:
-                    candidates.setdefault(excerpt, (number, matched))
+                    paired = {
+                        word
+                        for a, b in ordered_pairs
+                        if any(
+                            keywords[a] & left and keywords[b] & right
+                            for left, right in pairwise(words)
+                        )
+                        for word in (a, b)
+                    }
+                    candidates.setdefault(
+                        excerpt, (number, matched, paired, len(words))
+                    )
 
     results = []
     used = set()
     for word in keywords:
         excerpt = max(
-            (text for text, (_, matched) in candidates.items() if word in matched),
+            (
+                text
+                for text, (_, matched, _, _) in candidates.items()
+                if word in matched
+            ),
             key=lambda text: (
+                word in candidates[text][2],
                 len(candidates[text][1]),
                 text.endswith((".", "!", "?")),
                 text not in used,
+                min(candidates[text][3], 12),
             ),
             default=None,
         )
         if excerpt is not None:
-            number, _ = candidates[excerpt]
+            number = candidates[excerpt][0]
             results.append((number, excerpt, originals[word]))
             used.add(excerpt)
     return results
@@ -179,46 +211,218 @@ def keyword_excerpts(question, passages):
 _ATTRIBUTES = r"benefits?|advantages?|strengths?|drawbacks?|disadvantages?|limitations?"
 _POSITIVE = r"benefits?|advantages?|strengths?"
 _NEGATIVE = r"drawbacks?|disadvantages?|limitations?"
+_ATTRIBUTE_REQUEST = re.compile(
+    rf"(?:(?:what (?:is|are)|list|give me)\s+)?(?:the\s+)?"
+    rf"(?P<label>{_ATTRIBUTES})(?:\s+and\s+(?P<also>{_ATTRIBUTES}))?"
+    rf"\s+of\s+(?P<topic>[^?]+)\??",
+    re.IGNORECASE,
+)
+
+
+def _excerpt_segments(text):
+    return re.split(r"(?<=[.!?])\s+|\n+|\s+[•▪]\s*", text)
 
 
 def _attribute_excerpt(question, passages):
     """Match a topic and its requested section in a compact lecture excerpt."""
-    request = re.fullmatch(
-        rf"(?:(?:what (?:is|are)|list|give me)\s+)?(?:the\s+)?"
-        rf"(?P<label>{_ATTRIBUTES})\s+of\s+(?P<topic>[^?]+)\??",
-        " ".join(question.split()),
-        flags=re.IGNORECASE,
-    )
+    request = _ATTRIBUTE_REQUEST.fullmatch(" ".join(question.split()))
     if request is None:
         return None
-    topic = re.escape(request["topic"].strip())
+    return _requested_attributes(request, passages)
+
+
+def _requested_attributes(request, passages):
+    topic = request["topic"].strip()
+    first = _attribute_claim(topic, request["label"], passages)
+    if first and request["also"]:
+        second = _attribute_claim(topic, request["also"], passages)
+        return tuple(dict.fromkeys(first + second)) if second else ()
+    return first
+
+
+def _attribute_claim(topic, requested_label, passages):
+    topic_pattern = re.escape(topic)
     label = (
         _POSITIVE
-        if re.fullmatch(_POSITIVE, request["label"], re.IGNORECASE)
+        if re.fullmatch(_POSITIVE, requested_label, re.IGNORECASE)
         else _NEGATIVE
     )
     # Indexes made before the handwriting editor flatten slide and PDF line breaks.
     # Match both a native line break and an inline section heading in those indexes.
     heading = re.compile(
-        rf"(?<!\w)(?:{topic}\s*(?:[:–—-]\s*)?(?:{label})\b"
-        rf"|(?:{label})\s+of\s+{topic}\b)[ \t]*"
+        rf"(?<!\w)(?:{topic_pattern}\s*(?:[:–—-]\s*)?(?P<prefix>{_ATTRIBUTES})\b"
+        rf"|(?P<suffix>{_ATTRIBUTES})\s+of\s+{topic_pattern}\b)[ \t]*"
         rf"(?::[ \t]*|(?=\r?\n))\s*",
         re.IGNORECASE,
     )
-    section_end = re.compile(
-        rf"\s+(?:{_ATTRIBUTES}|examples?|summary)\s*:"
+    next_section = re.compile(
+        rf"\s+(?P<label>{_ATTRIBUTES}|examples?|summary)\s*:\s*"
         rf"|\n\s*\n",
         re.IGNORECASE,
     )
     for number, hit in enumerate(passages, 1):
-        match = heading.search(hit["content"])
-        if match is None:
-            continue
-        body = section_end.split(hit["content"][match.end() :], maxsplit=1)[0].strip()
-        if len(body.split()) >= 2:
-            excerpt = shorten(match[0] + body, width=250, placeholder="")
-            return ((number, excerpt),)
+        source = hit["content"]
+        title = (dict(hit).get("heading") or "").strip().casefold()
+        for match in heading.finditer(source):
+            stop = next_section.search(source, match.end())
+            end_of_body = stop.start() if stop else len(source)
+            if re.fullmatch(label, match["prefix"] or match["suffix"], re.IGNORECASE):
+                excerpt = source[match.start() : end_of_body]
+            elif (
+                stop
+                and stop["label"]
+                and re.fullmatch(label, stop["label"], re.IGNORECASE)
+                and re.fullmatch(r"\s*\d*\s*", source[: match.start()])
+                and (
+                    title == topic.casefold()
+                    or source[:end_of_body].rstrip().endswith((".", "!", "?"))
+                    or "\n" in stop[0]
+                )
+            ):
+                # A flattened slide can put a sibling heading after the named topic's first section.
+                end = next_section.search(source, stop.end())
+                excerpt = source[stop.start() : end.start() if end else len(source)]
+            else:
+                continue
+            excerpt = shorten(excerpt, width=250, placeholder="")
+            if len(excerpt.split()) >= 3:
+                return ((number, excerpt),)
     return ()
+
+
+_QUESTION_BOUNDARY = re.compile(
+    r"(?:(?:,\s*|\s+)and\s+|\?\s*)(?=(?:what|which|how|why|who|where|when|"
+    r"can|could|does|do|is|are|define)\b)",
+    re.IGNORECASE,
+)
+_UNSORTED_REQUEST = re.compile(
+    r"(?:can|could) (?:i|we|you) use (?P<topic>.+?) (?:on|with|for) "
+    r"(?:an? )?unsorted (?:arrays?|lists?|data)",
+    re.IGNORECASE,
+)
+_ORDER_REQUEST = re.compile(
+    r"what (?:order|ordering) does (?P<topic>.+?) require", re.IGNORECASE
+)
+_ORDER_EVIDENCE = (
+    r"(?:may only be used on|only works (?:on|with)|requires?|needs?|must be) "
+    r"(?:(?:an?|the) )?(?:already )?sorted(?: (?:arrays?|lists?|data))?"
+)
+_UNSORTED_EVIDENCE = (
+    r"\b(?:arrays?|lists?|data|items) can be in any order\b"
+    r"|\b(?:works with|can be used on) (?:an? )?unsorted (?:arrays?|lists?|data)\b"
+)
+_REMOVAL_REQUEST = re.compile(
+    r"how much(?: of .+?)? does it (?:discard|eliminate|remove)\b.*",
+    re.IGNORECASE,
+)
+_REMOVAL_EVIDENCE = (
+    r"\b(?:discards?|eliminates?|removes?) (?:one[- ]|a )?(?:half|\d+\s*%)"
+    r"(?!\w)[^.!?\n]{0,95}"
+)
+
+
+def _topic_evidence(topic, pattern, passages, *, followup=False):
+    """Quote evidence written directly under the requested topic."""
+    heading = re.compile(
+        rf"^(?:\d+\s+)?{re.escape(topic)}(?!\w)"
+        rf"(?:\s+(?:algorithm|method|approach))?[\s:–—-]*",
+        re.IGNORECASE,
+    )
+    for number, hit in enumerate(passages, 1):
+        content = " ".join(hit["content"].split())
+        named = heading.match(content)
+        if named is None:
+            continue
+        first, *following = re.split(
+            r"(?<=[.!?])\s+", content[named.end() :], maxsplit=1
+        )
+        evidence = re.match(pattern, first, re.IGNORECASE)
+        if (
+            followup
+            and not evidence
+            and re.match(_ORDER_EVIDENCE, first, re.IGNORECASE)
+        ):
+            # A continuation without a new subject can share the preceding heading.
+            evidence = re.search(rf"\band\s+({pattern})", first, re.IGNORECASE)
+            if evidence:
+                return ((number, evidence[1].rstrip()),)
+            evidence = (
+                re.match(pattern, following[0], re.IGNORECASE) if following else None
+            )
+        if evidence:
+            return ((number, evidence[0].rstrip()),)
+    return ()
+
+
+def _unsorted_claim(topic, passages):
+    for number, text in _attribute_claim(topic, "benefits", passages):
+        evidence = re.search(_UNSORTED_EVIDENCE, text, re.IGNORECASE)
+        if evidence:
+            return ((number, evidence[0]),)
+    return _topic_evidence(
+        topic, rf"(?:{_UNSORTED_EVIDENCE}|{_ORDER_EVIDENCE})", passages
+    )
+
+
+def compound_answer(question, passages, *, reviewed_positions=()):
+    """Answer each requested part before presenting a direct answer."""
+    question = " ".join(question.split()).rstrip("?")
+    request = _ATTRIBUTE_REQUEST.fullmatch(question)
+    if request and request["also"]:
+        claims = _requested_attributes(request, passages)
+        return Answer(claims, 0, source_excerpt=bool(claims))
+
+    parts = _QUESTION_BOUNDARY.split(question)
+    if len(parts) == 1:
+        return None
+    if len(parts) > 3:
+        return Answer((), 0)
+
+    claims = []
+    topic = ""
+    for part in parts:
+        # Recover the subject when a follow-up uses a pronoun.
+        feasibility = _UNSORTED_REQUEST.fullmatch(part)
+        ordering = _ORDER_REQUEST.fullmatch(part)
+        attribute = re.fullmatch(
+            rf"what (?:is|are) (?:its|their) (?:(?:main|primary) )?({_ATTRIBUTES})",
+            part,
+            re.IGNORECASE,
+        )
+        if request := feasibility or ordering:
+            topic = request["topic"]
+            found = (
+                _unsorted_claim(topic, passages)
+                if feasibility
+                else _topic_evidence(topic, _ORDER_EVIDENCE, passages)
+            )
+        elif topic and attribute:
+            found = _attribute_claim(topic, attribute[1], passages)
+        elif topic and _REMOVAL_REQUEST.fullmatch(part):
+            found = _topic_evidence(topic, _REMOVAL_EVIDENCE, passages, followup=True)
+            if re.search(r"\b(?:per|each) comparison\b", part, re.IGNORECASE):
+                found = tuple(
+                    (number, text)
+                    for number, text in found
+                    if re.search(
+                        r"\b(?:per|each|every) comparison\b", text, re.IGNORECASE
+                    )
+                )
+        elif re.search(r"\b(?:it|its|they|their|them)\b", part, re.IGNORECASE):
+            found = ()
+        else:
+            answer = definition_from_passages(
+                part, passages, reviewed_positions=reviewed_positions
+            ) or excerpt_from_matches(part, passages)
+            found = answer.claims
+        checked = verify_claims(
+            {"claims": [{"source": number, "text": text} for number, text in found]},
+            passages,
+        )
+        if not checked.claims:
+            return Answer((), 0)
+        claims.extend(checked.claims)
+    return Answer(tuple(dict.fromkeys(claims)), 0, source_excerpt=True)
 
 
 def excerpt_from_matches(question, passages, *, model_unavailable=False, rejected=0):

@@ -1139,6 +1139,99 @@ def test_search_shows_only_the_answer_and_its_citation(client):
     assert "This extra material is only a source passage." not in unrelated.text
 
 
+def test_search_answers_both_parts_or_shows_scoped_keyword_excerpts(client):
+    signup(client)
+    post(client, "/modules", code="DSA", name="Algorithms")
+    upload(
+        client,
+        "overview.pdf",
+        pdf_bytes("Linear search small arrays unsorted arrays. Search about sorting."),
+    )
+    upload(
+        client,
+        "details.pdf",
+        pdf_bytes(
+            "Linear Search Benefits: Array can be in any order. "
+            "Disadvantages: It can be slow on a long list."
+        ),
+    )
+    question = (
+        "Can I use linear search on an unsorted array, and what is its main drawback?"
+    )
+    result = client.get("/search", params={"module": "DSA", "question": question})
+    answer = result.text.split('aria-label="Cited answer">', 1)[1].split("</section>")[
+        0
+    ]
+    assert "Array can be in any order" in answer
+    assert "It can be slow on a long list." in answer
+    assert answer.count('data-citation-url="/files/2/pages/1"') == 2
+    paired_labels = client.get(
+        "/search",
+        params={
+            "module": "DSA",
+            "question": "What are the benefits and drawbacks of linear search?",
+        },
+    )
+    assert "Array can be in any order" in paired_labels.text
+    assert "It can be slow on a long list." in paired_labels.text
+    assert 'aria-label="Cited answer"' in paired_labels.text
+
+    limited = client.get(
+        "/search", params={"module": "DSA", "question": question, "lecture": 1}
+    )
+    assert "The content is not available" in limited.text
+    assert "Linear search small arrays unsorted arrays." in limited.text
+    assert "Search about sorting." not in limited.text
+    assert 'data-citation-url="/files/2/pages/1"' not in limited.text
+
+
+def test_compound_answer_requires_compared_amount_and_correct_subject():
+    from lecturelens.services.answers import compound_answer
+
+    question = (
+        "What ordering does binary search require, "
+        "and how much of the remaining array does it discard per comparison?"
+    )
+    evidence = [
+        {
+            "content": "Linear search examines all elements. Sorting requires a sorted array."
+        },
+        {
+            "content": "Binary Search Algorithm May only be used on a sorted array. "
+            "Eliminates one half of the elements after each comparison."
+        },
+    ]
+    answer = compound_answer(question, evidence)
+    assert answer.claims == (
+        (2, "May only be used on a sorted array"),
+        (2, "Eliminates one half of the elements after each comparison"),
+    )
+    assert not compound_answer(question.replace("binary", "linear"), evidence).claims
+    evidence[1]["content"] = evidence[1]["content"].replace(
+        " after each comparison", ""
+    )
+    assert not compound_answer(question, evidence).claims
+    assert not compound_answer(
+        "What are the benefits and drawbacks of linear search?",
+        [
+            {
+                "content": "Linear Search Benefits: easy to use Binary Search Disadvantages: requires sorted data."
+            }
+        ],
+    ).claims
+
+    definitions = [
+        {"content": "Latency is the time to complete a transfer."},
+        {"content": "Throughput is the amount transferred per second."},
+    ]
+    assert compound_answer(
+        "What is latency, and what is throughput?", definitions
+    ).claims == (
+        (1, "Latency is the time to complete a transfer."),
+        (2, "Throughput is the amount transferred per second."),
+    )
+
+
 def test_unanswered_question_shows_only_cited_keyword_matches(client, monkeypatch):
     signup(client)
     post(client, "/modules", code="DSA", name="Algorithms")
