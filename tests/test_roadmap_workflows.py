@@ -1294,3 +1294,71 @@ def test_unanswered_question_shows_only_cited_keyword_matches(client, monkeypatc
         "The benefits of local storage include faster access to files." in benefits.text
     )
     assert 'data-citation-url="/files/4/pages/1"' in benefits.text
+
+
+def test_search_cites_paired_weights_and_keeps_grading_schemes_separate(client):
+    signup(client)
+    post(client, "/modules", code="DSA", name="Algorithms")
+    upload(
+        client,
+        "grading-a.pdf",
+        pdf_bytes(
+            "Course overview.", "Assessment grading: Assignment : 40% - Exam : 60%"
+        ),
+    )
+    upload(client, "grading-b.pdf", pdf_bytes("Assignment : 25% - Exam : 75%"))
+    question = "How much are the assignment and exam worth?"
+    scope = {"module": "DSA", "question": question}
+    result = client.get("/search", params={**scope, "lecture": 1})
+    assert "Assignment: 40% · Exam: 60%" in result.text
+    assert 'data-citation-url="/files/1/pages/2"' in result.text
+    assert "The content is not available" in client.get("/search", params=scope).text
+    unsupported = client.get(
+        "/search",
+        params={
+            **scope,
+            "question": "How much are the assignment and viva worth?",
+            "lecture": 1,
+        },
+    )
+    assert "The content is not available" in unsupported.text
+
+
+def test_search_explains_the_read_increment_return_sequence_on_a_slide(client):
+    signup(client)
+    post(client, "/modules", code="DSA", name="Algorithms")
+    deck = Presentation()
+    slide = deck.slides.add_slide(deck.slide_layouts[1])
+    slide.shapes.title.text = "Removing an element"
+    slide.placeholders[
+        1
+    ].text = "int dequeue() { int item = que.q[que.front]; que.front++; return item; }"
+    buffer = BytesIO()
+    deck.save(buffer)
+    upload(client, "queue.pptx", buffer.getvalue())
+    question = "After dequeue, which queue index moves and which item is returned?"
+    result = client.get("/search", params={"module": "DSA", "question": question})
+    assert "The front index advances by one (que.front++)." in result.text
+    assert "The item at the previous index is returned (return item)." in result.text
+    assert 'data-citation-url="/files/1/slides/1"' in result.text
+    wrong_operation = client.get(
+        "/search",
+        params={"module": "DSA", "question": question.replace("dequeue", "enqueue")},
+    )
+    assert "The content is not available" in wrong_operation.text
+
+
+def test_code_explanation_requires_returning_the_saved_item():
+    from lecturelens.services.structured_answers import structured_claims
+
+    question = "In popFront, which index advances and what value is returned?"
+    code = "int popFront() { int saved = items[head]; head += 1; return saved; }"
+    (claim,) = structured_claims(question, [{"content": code}])
+    assert "head += 1" in claim[1]
+    assert "return saved" in claim[1]
+    assert not structured_claims(
+        question, [{"content": code.replace("return saved", "return head")}]
+    )
+    assert not structured_claims(
+        question, [{"content": code.replace("head += 1", "saved += 1")}]
+    )

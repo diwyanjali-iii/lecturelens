@@ -74,6 +74,7 @@ from lecturelens.services.slide_preview import (
     page_image,
     powerpoint_slide_image,
 )
+from lecturelens.services.structured_answers import structured_claims
 from lecturelens.services.workspace import (
     UNFILTERED,
     LectureFilters,
@@ -886,7 +887,13 @@ def create_app(database: Path = Path("lectures.db"), *, background_indexing=True
                         (hit["document_id"], hit["page_number"]),
                     ).fetchone()
                 }
-                answer = compound_answer(question, hits, reviewed_positions=reviewed)
+                claims = structured_claims(question, hits)
+                if claims is not None:
+                    answer = Answer(claims, 0, source_excerpt=bool(claims))
+                else:
+                    answer = compound_answer(
+                        question, hits, reviewed_positions=reviewed
+                    )
                 if answer is None:
                     answer = definition_from_passages(
                         question, hits, reviewed_positions=reviewed
