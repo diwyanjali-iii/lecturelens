@@ -118,14 +118,12 @@ cd lecturelens
 ./scripts/setup
 ```
 
-Open [LectureLens on your computer](http://127.0.0.1:8765/) and choose **Create an account**.
+The setup script starts the local server. Open [LectureLens on your computer](http://127.0.0.1:8765/) and choose **Create an account**. Keep the terminal running while you use the app.
 
-After setup, double-click **Open LectureLens.command** in Finder. The launcher starts LectureLens in the background when needed and opens it in your default browser. You can close the launcher's Terminal window after the site opens. If startup fails, see the error shown by the launcher and the logs in `~/Library/Logs/LectureLens/`.
-
-To run it in the foreground instead, use this command from the project folder.
+To start LectureLens again after setup, run this command from the project folder.
 
 ```bash
-uv run --locked python -m lecturelens.web
+.venv/bin/python -m lecturelens.web
 ```
 
 The setup script can bootstrap uv when it is missing. See [Optional setup and troubleshooting](#optional-setup-and-troubleshooting) for manual installation, OCR language data, and additional models.
