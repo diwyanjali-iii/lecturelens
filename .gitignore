@@ -4,7 +4,6 @@
 __pycache__/
 *.py[cod]
 *.db
-*.apkg
 data/uploads/
 .DS_Store
 *.accounts/

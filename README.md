@@ -33,7 +33,7 @@ LectureLens is a local study workspace for lecture slides, PDFs, handwritten not
 | Cited search | Find a short answer or see separate, cited excerpts for matching words. Filter by module, lecture, file type, and upload date. | [Search](src/lecturelens/services/search.py) · [Answer excerpts](src/lecturelens/services/answers.py) |
 | Handwriting OCR and review | Read image-only pages and slides, order aligned table cells by row, and correct OCR text beside the original. | [OCR](src/lecturelens/services/handwriting.py) · [Reading order](src/lecturelens/services/handwriting_layout.py) · [Review](src/lecturelens/services/handwriting_review.py) |
 | In-app document viewer | Open an upload from its lecture card, move through pages or slides, read available text, or download the original. | [Document viewer](src/lecturelens/templates/document_viewer.html) |
-| Study workspace and backup | Keep bookmarks, notes, and saved searches. Export and restore a ZIP of the library and its study records. | [Study records](src/lecturelens/services/workspace.py) · [Backup and restore](src/lecturelens/services/backup.py) |
+| Study workspace and backup | Keep bookmarks, notes, and saved searches. Export or restore a ZIP with the uploaded files and saved study records. | [Study records](src/lecturelens/services/workspace.py) · [Backup and restore](src/lecturelens/services/backup.py) |
 
 ## System architecture
 
@@ -118,9 +118,11 @@ cd lecturelens
 ./scripts/setup
 ```
 
-Open [LectureLens on your computer](http://127.0.0.1:8765/) and choose **Create an account**. Keep the terminal running while you use the app.
+Open [LectureLens on your computer](http://127.0.0.1:8765/) and choose **Create an account**.
 
-Run this command from the project folder to start again.
+After setup, double-click **Open LectureLens.command** in Finder. The launcher starts LectureLens in the background when needed and opens it in your default browser. You can close the launcher's Terminal window after the site opens. If startup fails, see the error shown by the launcher and the logs in `~/Library/Logs/LectureLens/`.
+
+To run it in the foreground instead, use this command from the project folder.
 
 ```bash
 uv run --locked python -m lecturelens.web
@@ -140,7 +142,8 @@ The setup script can bootstrap uv when it is missing. See [Optional setup and tr
 
 | Check | Recorded result |
 | --- | --- |
-| Automated suite | 71 tests passed. Ruff reported no issues. |
+| Automated suite | 78 tests passed. Ruff reported no issues. |
+| Cited search | In a 32-question evaluation, complete answers with correct citations rose from 9 to 14 of 21 answerable questions. All 11 unsupported questions were marked unavailable. |
 | Gridless handwritten tables | On six controlled layouts assembled from annotated GNHK handwriting, word error fell from 80.0% to 42.3% with Apple Vision and from 76.9% to 53.8% with TrOCR. |
 | OCR processing and review warnings | Total warm extraction time was 2.59 → 2.60 s with Apple Vision and 6.24 → 5.95 s with TrOCR. Both engines flagged all six layouts before and after. |
 | Viewer | Brave checks covered PDF page navigation and the PowerPoint text fallback, including a narrow-screen layout check. |
